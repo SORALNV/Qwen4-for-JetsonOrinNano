@@ -2,13 +2,12 @@
 # gen_tests.py — 長文文脈評価テストセット生成（Needle-in-a-Haystack 型）
 #
 # 使い方:
-#   1) orin-server を起動しておく (EFFORT=off, ctx 12288)
+#   1) orin-server を起動しておく (EFFORT=off, ctx 16384)
 #   2) python3 gen_tests.py --url http://127.0.0.1:8082 --out tests.jsonl
 #      → 各テストのプロンプトトークン数を orin-server に問い合わせて
 #        目標長 (±3%) になるよう干し草の段落数を自動調整する。
 #
-# 出力 tests.jsonl の各行 = 1テスト。engine: "both" は両エンジンで実行、
-# "llama" は llama.cpp 専用 (ctx 16384 専用の 15k テスト等)。
+# 出力 tests.jsonl の各行 = 1テスト。engine: "both" は両エンジンで実行。
 import json
 import random
 import sys
@@ -154,7 +153,7 @@ PLAN = [
     ("multi_12288",  "multi",    11900, "both"),
     ("count_12288",  "count",    11900, "both"),
     ("single50_12288","single50",11900, "both"),
-    ("multi_15360",  "multi",    14900, "llama"),
+    ("multi_15360",  "multi",    14900, "both"),
 ]
 
 

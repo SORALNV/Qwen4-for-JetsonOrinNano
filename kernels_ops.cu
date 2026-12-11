@@ -180,7 +180,15 @@ __global__ void __launch_bounds__(256) k_hc_grouped_rmsnorm_q8_v2(
               float* __restrict__ xn,
         block_q8_1*  __restrict__ xn_q8,
         float eps) {
-    __shared__ float red[8];
+    __shared__ float red[9];  // eight warp sums plus the block total
+    const int t = blockIdx.y;
+    res   += t * Q4_HC_DIM;
+    xn    += t * Q4_HC_DIM;
+    xn_q8 += t * (Q4_HC_DIM / 32);
+    if constexpr (FUSE_COMBINE) {
+        block_out += t * Q4_N_EMBD;
+        inject    += t * (Q4_HC_LOW_RANK + Q4_HC_MULT);
+    }
 
     const int c    = blockIdx.x;
     const int warp = threadIdx.x >> 5;   // 0..7
@@ -224,6 +232,10 @@ __global__ void k_silu_q8(
     const int lane = threadIdx.x & 31;
     const int idx  = blockIdx.x * 32 + lane;
 
+    // Input rows include the four HC injection coefficients after the low-rank values.
+    in     += blockIdx.y * (n + Q4_HC_MULT);
+    out    += blockIdx.y * n;
+    out_q8 += blockIdx.y * gridDim.x;
     const float x = (idx < n) ? in[idx] : 0.0f;
     const float y = silu_f(x);
 
@@ -240,6 +252,11 @@ __global__ void k_hc_pre_gated_mean_q8(
         block_q8_1*  __restrict__ mixed_q8) {
     const int lane = threadIdx.x & 31;
     const int i    = blockIdx.x * 32 + lane;
+
+    xn       += blockIdx.y * Q4_HC_DIM;
+    gate     += blockIdx.y * Q4_HC_DIM;
+    mixed    += blockIdx.y * Q4_N_EMBD;
+    mixed_q8 += blockIdx.y * (Q4_N_EMBD / 32);
 
     float acc = 0.0f;
 #pragma unroll
@@ -260,6 +277,10 @@ __global__ void k_hc_combine(
         const float* __restrict__ inject) {
     const int idx = blockIdx.x * blockDim.x + threadIdx.x;
     if (idx >= Q4_HC_DIM) return;
+
+    res       += blockIdx.y * Q4_HC_DIM;
+    block_out += blockIdx.y * Q4_N_EMBD;
+    inject    += blockIdx.y * (Q4_HC_LOW_RANK + Q4_HC_MULT);
 
     const int c = idx / Q4_N_EMBD;
     const int i = idx - c * Q4_N_EMBD;
@@ -1247,8 +1268,8 @@ void launch_hc_grouped_rmsnorm_q8(
         float*       xn,
         block_q8_1*  xn_q8,
         float        eps,
-        cudaStream_t stream) {
-    k_hc_grouped_rmsnorm_q8_v2<false><<<Q4_HC_MULT, 256, 0, stream>>>(
+        cudaStream_t stream, int batch) {
+    k_hc_grouped_rmsnorm_q8_v2<false><<<dim3(Q4_HC_MULT, batch), 256, 0, stream>>>(
         const_cast<float*>(res_hc), nullptr, nullptr, w_norm, xn, xn_q8, eps);
 }
 
@@ -1260,8 +1281,8 @@ void launch_hc_combine_rmsnorm_q8(
         float*       xn,
         block_q8_1*  xn_q8,
         float        eps,
-        cudaStream_t stream) {
-    k_hc_grouped_rmsnorm_q8_v2<true><<<Q4_HC_MULT, 256, 0, stream>>>(
+        cudaStream_t stream, int batch) {
+    k_hc_grouped_rmsnorm_q8_v2<true><<<dim3(Q4_HC_MULT, batch), 256, 0, stream>>>(
         res_hc, block_out, inject, w_norm, xn, xn_q8, eps);
 }
 
@@ -1270,9 +1291,9 @@ void launch_silu_and_q8(
         float*       out_f32,
         block_q8_1*  out_q8,
         int          n,
-        cudaStream_t stream) {
+        cudaStream_t stream, int batch) {
     const int nblk = (n + 31) / 32;
-    k_silu_q8<<<nblk, 32, 0, stream>>>(in_f32, out_f32, out_q8, n);
+    k_silu_q8<<<dim3(nblk, batch), 32, 0, stream>>>(in_f32, out_f32, out_q8, n);
 }
 
 void launch_hc_pre_gated_mean_q8(
@@ -1280,16 +1301,16 @@ void launch_hc_pre_gated_mean_q8(
         const float* gate,
         float*       mixed,
         block_q8_1*  mixed_q8,
-        cudaStream_t stream) {
-    k_hc_pre_gated_mean_q8<<<Q4_N_EMBD / 32, 32, 0, stream>>>(xn, gate, mixed, mixed_q8);
+        cudaStream_t stream, int batch) {
+    k_hc_pre_gated_mean_q8<<<dim3(Q4_N_EMBD / 32, batch), 32, 0, stream>>>(xn, gate, mixed, mixed_q8);
 }
 
 void launch_hc_combine(
         float*       res_hc,
         const float* block_out,
         const float* inject,
-        cudaStream_t stream) {
-    k_hc_combine<<<Q4_HC_DIM / 256, 256, 0, stream>>>(res_hc, block_out, inject);
+        cudaStream_t stream, int batch) {
+    k_hc_combine<<<dim3(Q4_HC_DIM / 256, batch), 256, 0, stream>>>(res_hc, block_out, inject);
 }
 
 void launch_gdn_fused_decode(

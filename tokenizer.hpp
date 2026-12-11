@@ -5,7 +5,14 @@
 #include <string>
 #include <vector>
 #include <unordered_map>
-#include <limits>
+#include <memory>
+#include <queue>
+#include <stdexcept>
+
+#ifndef PCRE2_CODE_UNIT_WIDTH
+#define PCRE2_CODE_UNIT_WIDTH 8
+#endif
+#include <pcre2.h>
 #include <cstdio>
 
 namespace orin {
@@ -109,28 +116,94 @@ public:
 
     void bpe_encode_chunk(const std::string& chunk, std::vector<int32_t>& out) const {
         if (chunk.empty()) return;
-        std::vector<std::string> syms;
-        syms.reserve(chunk.size());
-        for (unsigned char b : chunk) syms.push_back(byte_to_utf8[b]);
-
-        while (syms.size() >= 2) {
-            int32_t best_rank = std::numeric_limits<int32_t>::max();
-            size_t  best_idx  = 0;
-            for (size_t i = 0; i + 1 < syms.size(); ++i) {
-                std::string pair = syms[i] + " " + syms[i + 1];
-                auto it = merge_ranks.find(pair);
-                if (it != merge_ranks.end() && it->second < best_rank) {
-                    best_rank = it->second;
-                    best_idx  = i;
-                }
-            }
-            if (best_rank == std::numeric_limits<int32_t>::max()) break;
-            syms[best_idx] += syms[best_idx + 1];
-            syms.erase(syms.begin() + best_idx + 1);
+        // Qwen4 uses a vocabulary match for a complete pre-token before applying merges.
+        std::string word;
+        word.reserve(chunk.size());
+        for (unsigned char byte : chunk) word += byte_to_utf8[byte];
+        int32_t id = find_token(word);
+        if (id >= 0 && token_types[id] != 3 && token_types[id] != 4) {
+            out.push_back(id);
+            return;
         }
-        for (const auto& s : syms) {
-            auto it = tok_to_id.find(s);
-            if (it != tok_to_id.end()) out.push_back(it->second);
+
+        // Only the two neighbors of a merged pair can acquire a new rank. A heap
+        // keeps long runs of letters or punctuation from needing quadratic rescans.
+        struct Symbol { std::string text; int prev, next; };
+        struct Pair {
+            int rank, left, right;
+            size_t bytes;
+            bool operator<(const Pair& other) const {
+                if (rank != other.rank) return rank > other.rank;
+                return left > other.left;
+            }
+        };
+        std::vector<Symbol> symbols;
+        symbols.reserve(chunk.size());
+        for (unsigned char byte : chunk) {
+            int i = static_cast<int>(symbols.size());
+            symbols.push_back({byte_to_utf8[byte], i - 1, i + 1});
+        }
+        symbols.back().next = -1;
+        std::priority_queue<Pair> candidates;
+        auto enqueue_pair = [&](int left, int right) {
+            if (left < 0 || right < 0) return;
+            const auto& a = symbols[left].text;
+            const auto& b = symbols[right].text;
+            auto it = merge_ranks.find(a + " " + b);
+            if (it != merge_ranks.end()) candidates.push({it->second, left, right, a.size() + b.size()});
+        };
+        for (size_t i = 1; i < symbols.size(); ++i) enqueue_pair(i - 1, i);
+        while (!candidates.empty()) {
+            Pair pair = candidates.top();
+            candidates.pop();
+            auto& left = symbols[pair.left];
+            auto& right = symbols[pair.right];
+            if (left.text.empty() || right.text.empty() || left.next != pair.right ||
+                left.text.size() + right.text.size() != pair.bytes) continue;
+            left.text += right.text;
+            right.text.clear();
+            left.next = right.next;
+            if (left.next >= 0) symbols[left.next].prev = pair.left;
+            enqueue_pair(left.prev, pair.left);
+            enqueue_pair(pair.left, left.next);
+        }
+        for (int i = 0; i >= 0; i = symbols[i].next) {
+            id = find_token(symbols[i].text);
+            if (id >= 0) out.push_back(id);
+        }
+    }
+
+    void encode_text(const std::string& text, std::vector<int32_t>& out) const {
+        if (text.empty()) return;
+        // tokenizer.ggml.pre=qwen4 uses individual digits and keeps combining
+        // marks with letters. The model's split is defined on Unicode codepoints.
+        static const std::unique_ptr<pcre2_code_8, decltype(&pcre2_code_free_8)> pattern([] {
+            static constexpr char re[] = R"((?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?[\p{L}\p{M}]+|\p{N}| ?[^\s\p{L}\p{M}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+)";
+            int error;
+            PCRE2_SIZE offset;
+            auto* code = pcre2_compile_8(reinterpret_cast<PCRE2_SPTR8>(re), PCRE2_ZERO_TERMINATED,
+                                         PCRE2_UTF | PCRE2_UCP, &error, &offset, nullptr);
+            if (!code) throw std::runtime_error("Invalid Qwen4 pre-tokenizer pattern");
+            return code;
+        }(), pcre2_code_free_8);
+        std::unique_ptr<pcre2_match_data_8, decltype(&pcre2_match_data_free_8)> match(
+            pcre2_match_data_create_from_pattern_8(pattern.get(), nullptr), pcre2_match_data_free_8);
+        if (!match) throw std::bad_alloc();
+        size_t pos = 0;
+        while (pos < text.size()) {
+            // The first call validates the entire subject. Later matches continue
+            // from a known codepoint boundary in the same immutable string.
+            int rc = pcre2_match_8(pattern.get(), reinterpret_cast<PCRE2_SPTR8>(text.data()),
+                                   text.size(), pos, PCRE2_ANCHORED | (pos ? PCRE2_NO_UTF_CHECK : 0),
+                                   match.get(), nullptr);
+            if (rc < 0) {
+                // A CLI caller may supply non-UTF-8 bytes. Preserve them through byte BPE.
+                bpe_encode_chunk(text.substr(pos), out);
+                break;
+            }
+            size_t end = pcre2_get_ovector_pointer_8(match.get())[1];
+            bpe_encode_chunk(text.substr(pos, end - pos), out);
+            pos = end;
         }
     }
 
@@ -141,54 +214,15 @@ public:
 
     std::vector<int32_t> encode(const std::string& text, bool allow_special = true) const {
         std::vector<int32_t> out;
-        // Split on special tokens first (longest match at current pos), then word/newline chunks
-        size_t pos = 0;
-        std::string buf;
-        auto flush_buf = [&]() {
-            if (buf.empty()) return;
-            // Simple Qwen-like pre-split on newlines & ASCII word boundaries before BPE
-            // Cap non-ASCII / long chunks to 48 bytes (UTF-8 char aligned) to prevent O(N^2) BPE blowups
-            size_t i = 0;
-            while (i < buf.size()) {
-                if (buf[i] == '\n' || buf[i] == '\r') {
-                    bpe_encode_chunk(buf.substr(i, 1), out);
-                    i++;
-                } else {
-                    size_t j = i + 1;
-                    // Group leading space + word, or non-ASCII UTF-8 sequence
-                    auto is_ascii_alnum = [](unsigned char c) {
-                        return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_';
-                    };
-                    unsigned char c0 = (unsigned char)buf[i];
-                    if (c0 == ' ' && j < buf.size() && is_ascii_alnum((unsigned char)buf[j])) {
-                        while (j < buf.size() && (j - i) < 48 && is_ascii_alnum((unsigned char)buf[j])) j++;
-                    } else if (is_ascii_alnum(c0)) {
-                        while (j < buf.size() && (j - i) < 48 && is_ascii_alnum((unsigned char)buf[j])) j++;
-                    } else if (c0 >= 0x80) {
-                        // Advance by whole UTF-8 codepoints up to ~48 bytes
-                        size_t k = i;
-                        while (k < buf.size() && (unsigned char)buf[k] >= 0x80) {
-                            unsigned char ch = (unsigned char)buf[k];
-                            size_t clen = ((ch & 0xE0) == 0xC0) ? 2 : ((ch & 0xF0) == 0xE0) ? 3 : ((ch & 0xF8) == 0xF0) ? 4 : 1;
-                            if (k + clen > buf.size()) clen = buf.size() - k;
-                            if (k > i && (k + clen - i) > 48) break;
-                            k += clen;
-                        }
-                        j = (k > i) ? k : (i + 1);
-                    } else if (c0 == ' ') {
-                        while (j < buf.size() && (j - i) < 32 && buf[j] == ' ') j++;
-                    }
-                    bpe_encode_chunk(buf.substr(i, j - i), out);
-                    i = j;
-                }
-            }
-            buf.clear();
-        };
-
+        if (!allow_special) {
+            encode_text(text, out);
+            return out;
+        }
+        size_t pos = 0, text_start = 0;
         while (pos < text.size()) {
             int32_t sp_id = -1;
             size_t  sp_len = 0;
-            if (allow_special && text[pos] == '<') {
+            if (text[pos] == '<') {
                 for (const auto& kv : special_tokens) {
                     if (kv.first.size() > sp_len &&
                         pos + kv.first.size() <= text.size() &&
@@ -199,14 +233,15 @@ public:
                 }
             }
             if (sp_id >= 0) {
-                flush_buf();
+                encode_text(text.substr(text_start, pos - text_start), out);
                 out.push_back(sp_id);
                 pos += sp_len;
+                text_start = pos;
             } else {
-                buf.push_back(text[pos++]);
+                ++pos;
             }
         }
-        flush_buf();
+        encode_text(text.substr(text_start), out);
         return out;
     }
 };

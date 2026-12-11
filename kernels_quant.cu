@@ -221,7 +221,9 @@ __device__ __forceinline__ void v5_dot_q4k_bt(
     const int vz1 = (int)((v.z >> 4) & 0x0F0F0F0Fu), vw1 = (int)((v.w >> 4) & 0x0F0F0F0Fu);
     const float2 dm = __half22float2(*(const __half2*)blk);
 
-    for (int b = 0; b < bt; ++b) {
+#pragma unroll
+    for (int b = 0; b < BT_MAX; ++b) {
+        if (b >= bt) break;
         const block_q8_1* y8 = sx + b * x_stride_q8 + kb * 8;
         const int* y0 = (const int*)y8[j0].qs + 4 * half16;
         const int* y1 = (const int*)y8[j1].qs + 4 * half16;
@@ -400,7 +402,9 @@ __device__ __forceinline__ void v5_dot_bt(
     if constexpr (QT == QT_Q4_K) {
         v5_dot_q4k_bt<BT_MAX>(blk, t, sx, x_stride_q8, kb, bt, acc);
     } else {
-        for (int b = 0; b < bt; ++b) {
+#pragma unroll
+        for (int b = 0; b < BT_MAX; ++b) {
+            if (b >= bt) break;
             acc[b] += v5_dot<QT>(blk, t, sx + b * x_stride_q8 + kb * 8);
         }
     }
@@ -1302,7 +1306,9 @@ __global__ void __launch_bounds__(128) mmvq_batch_v5_kernel(
         for (int kb = blk_in_w; kb < n_blocks; kb += BPI) {
             v5_dot_bt<QT, BT_MAX>(wrow + (size_t)kb * BSZ, t_in_b, sx, x_stride_q8, kb, bt, acc);
         }
-        for (int b = 0; b < bt; ++b) {
+#pragma unroll
+        for (int b = 0; b < BT_MAX; ++b) {
+            if (b >= bt) break;
             float v = acc[b];
 #pragma unroll
             for (int off = 16; off > 0; off >>= 1) {
@@ -1347,7 +1353,9 @@ __global__ void __launch_bounds__(128) mmvq_batch_k256_kernel(
         if (r < M) {
             v5_dot_bt<QT, 8>(W + (size_t)r * row_bytes, t, sx, 8, 0, bt, acc);
         }
-        for (int b = 0; b < bt; ++b) {
+#pragma unroll
+        for (int b = 0; b < 8; ++b) {
+            if (b >= bt) break;
             float v = acc[b];
 #pragma unroll
             for (int off = TPB / 2; off > 0; off >>= 1) {
@@ -1540,7 +1548,9 @@ __global__ void __launch_bounds__(128) shexp_p1_batch_v5_kernel(
             v5_dot_bt<QT, 8>(gr + off, t_in_b, sx, MOE_CHUNKS_IN, kb, bt, g);
             v5_dot_bt<QT, 8>(ur + off, t_in_b, sx, MOE_CHUNKS_IN, kb, bt, u);
         }
-        for (int b = 0; b < bt; ++b) {
+#pragma unroll
+        for (int b = 0; b < 8; ++b) {
+            if (b >= bt) break;
             float gv = g[b], uv = u[b];
 #pragma unroll
             for (int off = 16; off > 0; off >>= 1) {
@@ -1597,7 +1607,9 @@ __global__ void __launch_bounds__(128) shexp_p2_batch_v5_kernel(
         const int t_in_b = t_row % TPB;
         v5_dot_bt<QT, 8>(row + (size_t)kb * BSZ, t_in_b, sh, 16, kb, bt, acc);
     }
-    for (int b = 0; b < bt; ++b) {
+#pragma unroll
+    for (int b = 0; b < 8; ++b) {
+        if (b >= bt) break;
         float v = acc[b];
 #pragma unroll
         for (int off = TPR / 2; off > 0; off >>= 1) {
@@ -1657,7 +1669,9 @@ __global__ void __launch_bounds__(128) moe_exp_p1_batch_kernel(
             v5_dot_bt<QT, 8>(g_row + off, t_in_b, sx, MOE_CHUNKS_IN, kb, bt, g);
             v5_dot_bt<QT, 8>(u_row + off, t_in_b, sx, MOE_CHUNKS_IN, kb, bt, u);
         }
-        for (int b = 0; b < bt; ++b) {
+#pragma unroll
+        for (int b = 0; b < 8; ++b) {
+            if (b >= bt) break;
             float gv = g[b], uv = u[b];
 #pragma unroll
             for (int off = 16; off > 0; off >>= 1) {
@@ -1714,7 +1728,9 @@ __global__ void __launch_bounds__(128) moe_exp_p2_batch_kernel(
         const int t_in_b = t_row % TPB;
         v5_dot_bt<QT, 8>(row + (size_t)kb * BSZ, t_in_b, sh, 16, kb, bt, acc);
     }
-    for (int b = 0; b < bt; ++b) {
+#pragma unroll
+    for (int b = 0; b < 8; ++b) {
+        if (b >= bt) break;
         float v = acc[b];
 #pragma unroll
         for (int off = TPR / 2; off > 0; off >>= 1) {

@@ -22,7 +22,7 @@ int main(int argc, char** argv) {
     std::string raw_tokens_csv;
     std::string dump_ref_path;
     int   n_gen       = 64;
-    int   max_ctx     = 4096;
+    int   max_ctx     = 16384;
     int   max_slots   = 0;     // 0 = auto from MemAvailable - reserve_mb
     int   reserve_mb  = 550;   // safe OS reserve on 7.4 GiB Jetson Orin Nano
     float temp        = 0.0f;
@@ -61,7 +61,7 @@ int main(int argc, char** argv) {
         else if (a == "--ppl-tokens" && i + 1 < argc) ppl_tokens = atoi(argv[++i]);
         else if (a == "--dump-ref" && i + 1 < argc) dump_ref_path = argv[++i];
         else if (a == "-h" || a == "--help") {
-            printf("Usage: %s -m <model_prefix> [-p prompt | --tokens id,id,...] [-n 64] [--ctx 12288] [--temp 0] [--slots N] [--reserve-mb 550] [--ignore-eos] [--profile] [--repeat 2] [--ppl <file> [--ppl-tokens 4096]] [--dump-ref path]\n", argv[0]);
+            printf("Usage: %s -m <model_prefix> [-p prompt | --tokens id,id,...] [-n 64] [--ctx 16384] [--temp 0] [--slots N] [--reserve-mb 550] [--ignore-eos] [--profile] [--repeat 2] [--ppl <file> [--ppl-tokens 4096]] [--dump-ref path]\n", argv[0]);
             return 0;
         }
     }

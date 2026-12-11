@@ -4,6 +4,8 @@ orin-pack
 orin-qwen4
 orin-server
 orin-q2k-convert
+score-reference
+check-tokenizer
 
 # runtime artifacts
 *.log

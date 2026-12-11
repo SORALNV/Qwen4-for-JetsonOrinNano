@@ -26,7 +26,7 @@ void launch_hc_grouped_rmsnorm_q8(
     float*       xn,       // [8192] F32
     block_q8_1*  xn_q8,    // [8192/32 = 256] block_q8_1
     float        eps,
-    cudaStream_t stream);
+    cudaStream_t stream, int batch = 1);
 
 // Step 2b of build_hc_mix (after lo_inject[260] = (1/4) * W_down_inject @ xn):
 //   lo_silu[i] = silu(lo_inject[i]) for i in 0..255, quantized directly into lo_q8[8]!
@@ -36,7 +36,7 @@ void launch_silu_and_q8(
     float*       out_f32,  // may alias in_f32
     block_q8_1*  out_q8,
     int          n,
-    cudaStream_t stream);
+    cudaStream_t stream, int batch = 1);
 
 // Step 3 of build_hc_mix (after gate[8192] = W_up @ lo_silu):
 //   mixed[i] = 0.25f * sum_{c=0..3} xn[c*2048 + i] * sigmoid(gate[c*2048 + i])
@@ -46,7 +46,7 @@ void launch_hc_pre_gated_mean_q8(
     const float* gate,     // [4, 2048]
     float*       mixed,    // [2048] F32
     block_q8_1*  mixed_q8, // [64] block_q8_1
-    cudaStream_t stream);
+    cudaStream_t stream, int batch = 1);
 
 // build_hc_combine:
 //   res_hc[c*2048 + i] += (2.0f * sigmoid(inject[c])) * block_out[i]
@@ -54,7 +54,7 @@ void launch_hc_combine(
     float*       res_hc,    // [4, 2048] in-place
     const float* block_out, // [2048]
     const float* inject,    // [4]
-    cudaStream_t stream);
+    cudaStream_t stream, int batch = 1);
 
 // Fused build_hc_combine + next grouped RMSNorm + Q8_1 (saves 40 launches & DRAM round-trips!)
 void launch_hc_combine_rmsnorm_q8(
@@ -65,7 +65,7 @@ void launch_hc_combine_rmsnorm_q8(
     float*       xn,        // [8192] F32
     block_q8_1*  xn_q8,     // [256] block_q8_1
     float        eps,
-    cudaStream_t stream);
+    cudaStream_t stream, int batch = 1);
 
 // ============================================================================
 // Fused Linear Attention (GDN) Decode Kernel — 1 MEGA-KERNEL replacing 14 ops!

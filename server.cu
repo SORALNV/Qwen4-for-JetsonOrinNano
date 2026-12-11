@@ -366,17 +366,17 @@ static void handle_chat_completions(
 
     // 3. Batched prefill for all uncached suffix tokens
     bool greedy = (temp <= 0.0f);
-    int32_t next_tok = eng.prefill_tokens(
-        prompt.tokens.data() + cached_prefix,
-        n_new_prefill,
-        true /* compute logits on last prompt token */,
-        greedy,
-        prompt.sys_prefix_len);
+    int32_t next_tok;
+    if (n_new_prefill == 0) {
+        next_tok = eng.head_from_residual(greedy);
+    } else {
+        next_tok = eng.prefill_tokens(prompt.tokens.data() + cached_prefix, n_new_prefill,
+                                      true, greedy, prompt.sys_prefix_len);
+        eng.save_turn_snapshot();
+    }
     if (!greedy) {
         next_tok = eng.sample_logits(temp, top_k, top_p, rng_state);
     }
-    // Save rolling turn snapshot right after prefill (only ~1.5 ms, protects retries / template diffs!)
-    eng.save_snapshot(eng.turn_snap_);
     auto t_pp1 = std::chrono::steady_clock::now();
     double pp_ms = std::chrono::duration<double, std::milli>(t_pp1 - t_pp0).count();
 

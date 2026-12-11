@@ -121,8 +121,8 @@ public:
     float*  d_idx_k_raw_   = nullptr; // [10, 4, 128] F32 circular buffer (20 KiB!)
     __half* d_idx_k_pool_  = nullptr; // [10, max_ctx/4 + 1, 128] F16 (~2.5 MiB @ 4096)
 
-    // Batched Prefill scratchpads (B_MAX = 512, B_SUB = 32 -> ~32.5 MiB total!)
-    static constexpr int PREFILL_B_MAX = 512;
+    // Batched prefill workspace; dense sub-batches share their temporary buffers.
+    static constexpr int PREFILL_B_MAX = 1024;
     static constexpr int PREFILL_B_SUB = 32;
     uint8_t*    d_tok_raw_b_        = nullptr; // [B_MAX * tok_row_b_]
     float*      d_res_hc_b_         = nullptr; // [B_MAX, 8192]
@@ -168,6 +168,7 @@ public:
     std::vector<int32_t> kv_valid_tokens_;  // exact token sequence whose KV+idx_k_pool entries are intact on GPU
     PrefixSnapshot       sys_snap_;
     PrefixSnapshot       turn_snap_;
+    float*               d_turn_residual_ = nullptr;  // last prompt token, before the output head
 
     // CUDA Graphs for zero-overhead dense layer & head dispatch
     bool            use_graphs_ = true;
@@ -353,6 +354,7 @@ public:
             };
             prealloc_snap(sys_snap_);
             prealloc_snap(turn_snap_);
+            CUDA_CHECK(cudaMalloc(&d_turn_residual_, Q4_HC_DIM * sizeof(float)));
         }
 
         reset_state();
@@ -391,6 +393,13 @@ public:
         CUDA_CHECK(cudaMemcpy(snap.idx_k_raw.data(),   d_idx_k_raw_,   snap.idx_k_raw.size()   * sizeof(float), cudaMemcpyDeviceToHost));
     }
 
+    void save_turn_snapshot() {
+        if (!enable_prefix_cache_) return;
+        save_snapshot(turn_snap_);
+        CUDA_CHECK(cudaMemcpyAsync(d_turn_residual_, d_res_hc_, Q4_HC_DIM * sizeof(float),
+                                   cudaMemcpyDeviceToDevice, stream_));
+    }
+
     void restore_snapshot(const PrefixSnapshot& snap) {
         cache.drain_spec_prefetch();
         CUDA_CHECK(cudaMemcpyAsync(d_conv_states_, snap.conv_states.data(), snap.conv_states.size() * sizeof(float), cudaMemcpyHostToDevice, stream_));
@@ -427,6 +436,14 @@ public:
         }
         // 2. Check turn_snap_ and sys_snap_ (only valid if KV cache on GPU still matches their prefix!)
         if (enable_prefix_cache_) {
+            // A retry may change the sampler. Restore the last hidden state so either
+            // the full logits or the greedy head can be evaluated for this request.
+            if (turn_snap_.tokens == prompt_tokens && is_prefix_or_eq(prompt_tokens, kv_valid_tokens_)) {
+                restore_snapshot(turn_snap_);
+                CUDA_CHECK(cudaMemcpyAsync(d_res_hc_, d_turn_residual_, Q4_HC_DIM * sizeof(float),
+                                           cudaMemcpyDeviceToDevice, stream_));
+                return turn_snap_.pos;
+            }
             const PrefixSnapshot* best = nullptr;
             auto consider = [&](const PrefixSnapshot& s) {
                 if (s.valid() &&
@@ -462,7 +479,7 @@ public:
         cudaFree(d_qcur_full_); cudaFree(d_kcur_); cudaFree(d_vcur_); cudaFree(d_Q_); cudaFree(d_qgate_);
         cudaFree(d_idx_k_raw_cur_); cudaFree(d_idx_q_raw_cur_); cudaFree(d_sel_pools_);
         cudaFree(d_ple_emb_); cudaFree(d_ple_q8_); cudaFree(d_ple_key_proj_); cudaFree(d_ple_val_proj_);
-        cudaFree(d_logits_);
+        cudaFree(d_logits_); cudaFree(d_turn_residual_);
         cudaFree(d_conv_states_); cudaFree(d_ssm_states_); cudaFree(d_ple_state_);
         cudaFree(d_k_cache_); cudaFree(d_v_cache_); cudaFree(d_idx_k_raw_); cudaFree(d_idx_k_pool_);
         cudaFree(d_tok_raw_b_); cudaFree(d_res_hc_b_); cudaFree(d_cur_b_); cudaFree(d_cur_q8_b_);
@@ -666,6 +683,25 @@ public:
             launch_mmvq(wptr(hdr.output_weight), (QuantType)hdr.output_weight.qtype,
                         d_cur_, d_cur_q8_, d_logits_, Q4_N_VOCAB, Q4_N_EMBD, 1.0f, false, stream_);
         }
+    }
+
+    int32_t head_from_residual(bool greedy) {
+        if (use_graphs_) {
+            cudaGraphExec_t& exec = greedy ? head_greedy_graph_ : head_logits_graph_;
+            if (!exec) {
+                cudaGraph_t graph = nullptr;
+                CUDA_CHECK(cudaStreamBeginCapture(stream_, cudaStreamCaptureModeThreadLocal));
+                enqueue_head(greedy);
+                CUDA_CHECK(cudaStreamEndCapture(stream_, &graph));
+                CUDA_CHECK(cudaGraphInstantiate(&exec, graph, nullptr, nullptr, 0));
+                cudaGraphDestroy(graph);
+            }
+            CUDA_CHECK(cudaGraphLaunch(exec, stream_));
+        } else {
+            enqueue_head(greedy);
+        }
+        CUDA_CHECK(cudaStreamSynchronize(stream_));
+        return greedy ? *argmax_host_ : -1;
     }
 
     // Execute one forward step for `token_id`. If compute_logits is true and greedy is true, returns argmax token.
@@ -931,19 +967,8 @@ public:
         int32_t next_tok = -1;
         auto th0 = std::chrono::steady_clock::now();
         if (compute_logits) {
-            if (use_graphs_ && !dump_f) {
-                cudaGraphExec_t& hg = greedy ? head_greedy_graph_ : head_logits_graph_;
-                if (!hg) {
-                    cudaGraph_t g = nullptr;
-                    CUDA_CHECK(cudaStreamBeginCapture(stream_, cudaStreamCaptureModeThreadLocal));
-                    enqueue_head(greedy);
-                    CUDA_CHECK(cudaStreamEndCapture(stream_, &g));
-                    CUDA_CHECK(cudaGraphInstantiate(&hg, g, nullptr, nullptr, 0));
-                    cudaGraphDestroy(g);
-                }
-                CUDA_CHECK(cudaGraphLaunch(hg, stream_));
-                CUDA_CHECK(cudaStreamSynchronize(stream_));
-                if (greedy) next_tok = *argmax_host_;
+            if (!dump_f) {
+                next_tok = head_from_residual(greedy);
             } else {
                 // Final Head HC mixer (no inject)
                 launch_hc_grouped_rmsnorm_q8(d_res_hc_, (const float*)wptr(hdr.hc_head_norm), d_xn_, d_xn_q8_, Q4_RMS_EPS, stream_);
@@ -953,25 +978,13 @@ public:
                 launch_mmvq(wptr(hdr.hc_head_up), (QuantType)hdr.hc_head_up.qtype,
                             d_lo_silu_, d_lo_q8_, d_hc_gate_, Q4_HC_DIM, Q4_HC_LOW_RANK, 1.0f, false, stream_);
                 launch_hc_pre_gated_mean_q8(d_xn_, d_hc_gate_, d_cur_, d_cur_q8_, stream_);
-                if (dump_f) dump_tensor_stats(dump_f, cur_pos, "result_norm", d_cur_, Q4_N_EMBD);
-
-                if (greedy && !dump_f) {
-                    launch_mmvq_argmax(wptr(hdr.output_weight), (QuantType)hdr.output_weight.qtype,
-                                       d_cur_, d_cur_q8_, d_logits_, Q4_N_VOCAB, Q4_N_EMBD, argmax_dev_, stream_);
-                    CUDA_CHECK(cudaStreamSynchronize(stream_));
-                    next_tok = *argmax_host_;
-                } else {
-                    launch_mmvq(wptr(hdr.output_weight), (QuantType)hdr.output_weight.qtype,
-                                d_cur_, d_cur_q8_, d_logits_, Q4_N_VOCAB, Q4_N_EMBD, 1.0f, false, stream_);
-                    if (dump_f) dump_tensor_stats(dump_f, cur_pos, "result_output", d_logits_, Q4_N_VOCAB);
-                    if (greedy) {
-                        launch_argmax_f32(d_logits_, Q4_N_VOCAB, argmax_dev_, stream_);
-                        CUDA_CHECK(cudaStreamSynchronize(stream_));
-                        next_tok = *argmax_host_;
-                    } else {
-                        CUDA_CHECK(cudaStreamSynchronize(stream_));
-                    }
-                }
+                dump_tensor_stats(dump_f, cur_pos, "result_norm", d_cur_, Q4_N_EMBD);
+                launch_mmvq(wptr(hdr.output_weight), (QuantType)hdr.output_weight.qtype,
+                            d_cur_, d_cur_q8_, d_logits_, Q4_N_VOCAB, Q4_N_EMBD, 1.0f, false, stream_);
+                dump_tensor_stats(dump_f, cur_pos, "result_output", d_logits_, Q4_N_VOCAB);
+                if (greedy) launch_argmax_f32(d_logits_, Q4_N_VOCAB, argmax_dev_, stream_);
+                CUDA_CHECK(cudaStreamSynchronize(stream_));
+                if (greedy) next_tok = *argmax_host_;
             }
         }
         auto t_end = std::chrono::steady_clock::now();
@@ -987,7 +1000,7 @@ public:
     }
 
     // ========================================================================
-    // Batched Prefill Chunk (1 < B <= PREFILL_B_MAX = 512):
+    // Batched prefill chunk (1 < B <= PREFILL_B_MAX):
     //   - Batched dense GEMMs (8x DRAM reduction)
     //   - Exact recurrent GDN / PLE / causal QSA per token
     //   - Expert-centric deduplicated MoE with sorted sequential QD=12 io_uring
@@ -1091,29 +1104,18 @@ public:
                 int bs = std::min(PREFILL_B_SUB, B - s0);
 
                 // Pre-Attention HC mix
-                for (int t = 0; t < bs; ++t) {
-                    launch_hc_grouped_rmsnorm_q8(
-                        d_res_hc_b_ + (size_t)(s0 + t) * Q4_HC_DIM,
-                        (const float*)wptr(L.hc_attn_norm),
-                        d_sub_xn_ + (size_t)t * Q4_HC_DIM,
-                        d_sub_xn_q8_ + (size_t)t * (Q4_HC_DIM / 32), Q4_RMS_EPS, stream_);
-                }
+                launch_hc_grouped_rmsnorm_q8(
+                    d_res_hc_b_ + (size_t)s0 * Q4_HC_DIM,
+                    (const float*)wptr(L.hc_attn_norm),
+                    d_sub_xn_, d_sub_xn_q8_, Q4_RMS_EPS, stream_, bs);
                 launch_mmvq_batch(wptr(L.hc_attn_down_inject), (QuantType)L.hc_attn_down_inject.qtype,
                                   d_sub_xn_, d_sub_xn_q8_, d_sub_lo_inject_, Q4_HC_LOW_RANK + Q4_HC_MULT, Q4_HC_DIM, bs, 0.25f, false, stream_);
-                for (int t = 0; t < bs; ++t) {
-                    launch_silu_and_q8(d_sub_lo_inject_ + (size_t)t * (Q4_HC_LOW_RANK + Q4_HC_MULT),
-                                       d_sub_lo_silu_ + (size_t)t * Q4_HC_LOW_RANK,
-                                       d_sub_lo_q8_ + (size_t)t * (Q4_HC_LOW_RANK / 32), Q4_HC_LOW_RANK, stream_);
-                }
+                launch_silu_and_q8(d_sub_lo_inject_, d_sub_lo_silu_,
+                                   d_sub_lo_q8_, Q4_HC_LOW_RANK, stream_, bs);
                 launch_mmvq_batch(wptr(L.hc_attn_up), (QuantType)L.hc_attn_up.qtype,
                                   d_sub_lo_silu_, d_sub_lo_q8_, d_sub_hc_gate_, Q4_HC_DIM, Q4_HC_LOW_RANK, bs, 1.0f, false, stream_);
-                for (int t = 0; t < bs; ++t) {
-                    launch_hc_pre_gated_mean_q8(
-                        d_sub_xn_ + (size_t)t * Q4_HC_DIM,
-                        d_sub_hc_gate_ + (size_t)t * Q4_HC_DIM,
-                        d_sub_cur_ + (size_t)t * Q4_N_EMBD,
-                        d_sub_cur_q8_ + (size_t)t * (Q4_N_EMBD / 32), stream_);
-                }
+                launch_hc_pre_gated_mean_q8(
+                    d_sub_xn_, d_sub_hc_gate_, d_sub_cur_, d_sub_cur_q8_, stream_, bs);
 
                 // Token Mixer
                 if (!is_full_attn_layer(il)) {
@@ -1187,32 +1189,24 @@ public:
                 }
 
                 // Post-Attn HC combine + Pre-FFN HC mix -> saved into d_cur_b_, d_cur_q8_b_, d_lo_inject_b_
-                for (int t = 0; t < bs; ++t) {
-                    launch_hc_combine_rmsnorm_q8(
-                        d_res_hc_b_ + (size_t)(s0 + t) * Q4_HC_DIM,
-                        d_sub_block_out_ + (size_t)t * Q4_N_EMBD,
-                        d_sub_lo_inject_ + (size_t)t * (Q4_HC_LOW_RANK + Q4_HC_MULT) + Q4_HC_LOW_RANK,
-                        (const float*)wptr(L.hc_ffn_norm),
-                        d_sub_xn_ + (size_t)t * Q4_HC_DIM,
-                        d_sub_xn_q8_ + (size_t)t * (Q4_HC_DIM / 32), Q4_RMS_EPS, stream_);
-                }
+                launch_hc_combine_rmsnorm_q8(
+                    d_res_hc_b_ + (size_t)s0 * Q4_HC_DIM,
+                    d_sub_block_out_,
+                    d_sub_lo_inject_ + Q4_HC_LOW_RANK,
+                    (const float*)wptr(L.hc_ffn_norm),
+                    d_sub_xn_, d_sub_xn_q8_, Q4_RMS_EPS, stream_, bs);
                 launch_mmvq_batch(wptr(L.hc_ffn_down_inject), (QuantType)L.hc_ffn_down_inject.qtype,
                                   d_sub_xn_, d_sub_xn_q8_, d_lo_inject_b_ + (size_t)s0 * (Q4_HC_LOW_RANK + Q4_HC_MULT),
                                   Q4_HC_LOW_RANK + Q4_HC_MULT, Q4_HC_DIM, bs, 0.25f, false, stream_);
-                for (int t = 0; t < bs; ++t) {
-                    launch_silu_and_q8(d_lo_inject_b_ + (size_t)(s0 + t) * (Q4_HC_LOW_RANK + Q4_HC_MULT),
-                                       d_sub_lo_silu_ + (size_t)t * Q4_HC_LOW_RANK,
-                                       d_sub_lo_q8_ + (size_t)t * (Q4_HC_LOW_RANK / 32), Q4_HC_LOW_RANK, stream_);
-                }
+                launch_silu_and_q8(d_lo_inject_b_ + (size_t)s0 * (Q4_HC_LOW_RANK + Q4_HC_MULT),
+                                   d_sub_lo_silu_,
+                                   d_sub_lo_q8_, Q4_HC_LOW_RANK, stream_, bs);
                 launch_mmvq_batch(wptr(L.hc_ffn_up), (QuantType)L.hc_ffn_up.qtype,
                                   d_sub_lo_silu_, d_sub_lo_q8_, d_sub_hc_gate_, Q4_HC_DIM, Q4_HC_LOW_RANK, bs, 1.0f, false, stream_);
-                for (int t = 0; t < bs; ++t) {
-                    launch_hc_pre_gated_mean_q8(
-                        d_sub_xn_ + (size_t)t * Q4_HC_DIM,
-                        d_sub_hc_gate_ + (size_t)t * Q4_HC_DIM,
-                        d_cur_b_    + (size_t)(s0 + t) * Q4_N_EMBD,
-                        d_cur_q8_b_ + (size_t)(s0 + t) * (Q4_N_EMBD / 32), stream_);
-                }
+                launch_hc_pre_gated_mean_q8(
+                    d_sub_xn_, d_sub_hc_gate_,
+                    d_cur_b_    + (size_t)s0 * Q4_N_EMBD,
+                    d_cur_q8_b_ + (size_t)s0 * (Q4_N_EMBD / 32), stream_, bs);
 
                 // Shared Expert FFN (overwrites d_moe_out_b_[s0..s0+bs-1])
                 launch_shared_expert_batch(
@@ -1383,13 +1377,7 @@ public:
             cache.unpin_slots(pinned_slots.data(), (int)pinned_slots.size());
 
             // Post-FFN HC combine for all B tokens
-            for (int t = 0; t < B; ++t) {
-                launch_hc_combine(
-                    d_res_hc_b_ + (size_t)t * Q4_HC_DIM,
-                    d_moe_out_b_ + (size_t)t * Q4_N_EMBD,
-                    d_lo_inject_b_ + (size_t)t * (Q4_HC_LOW_RANK + Q4_HC_MULT) + Q4_HC_LOW_RANK,
-                    stream_);
-            }
+            launch_hc_combine(d_res_hc_b_, d_moe_out_b_, d_lo_inject_b_ + Q4_HC_LOW_RANK, stream_, B);
         }
 
         // Advance sequence position, PLE history, and token tracking
@@ -1412,24 +1400,7 @@ public:
             // Copy last token's HC residual into d_res_hc_ and run exact head!
             CUDA_CHECK(cudaMemcpyAsync(d_res_hc_, d_res_hc_b_ + (size_t)(B - 1) * Q4_HC_DIM,
                                        Q4_HC_DIM * sizeof(float), cudaMemcpyDeviceToDevice, stream_));
-            if (use_graphs_) {
-                cudaGraphExec_t& hg = greedy ? head_greedy_graph_ : head_logits_graph_;
-                if (!hg) {
-                    cudaGraph_t g = nullptr;
-                    CUDA_CHECK(cudaStreamBeginCapture(stream_, cudaStreamCaptureModeThreadLocal));
-                    enqueue_head(greedy);
-                    CUDA_CHECK(cudaStreamEndCapture(stream_, &g));
-                    CUDA_CHECK(cudaGraphInstantiate(&hg, g, nullptr, nullptr, 0));
-                    cudaGraphDestroy(g);
-                }
-                CUDA_CHECK(cudaGraphLaunch(hg, stream_));
-                CUDA_CHECK(cudaStreamSynchronize(stream_));
-                if (greedy) next_tok = *argmax_host_;
-            } else {
-                enqueue_head(greedy);
-                CUDA_CHECK(cudaStreamSynchronize(stream_));
-                if (greedy) next_tok = *argmax_host_;
-            }
+            next_tok = head_from_residual(greedy);
         } else {
             CUDA_CHECK(cudaStreamSynchronize(stream_));
         }
