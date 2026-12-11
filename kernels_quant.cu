@@ -1222,6 +1222,25 @@ __global__ void dequant_ple_kernel(
     dst[h * 128 + w] = scale * v;
 }
 
+// Persistent grids must not exceed the number of blocks that can be resident
+// at once (sm_87 Orin Nano: 8 SMs, ~9-12 resident 128-thread blocks depending
+// on register use). An overcommitted persistent grid serializes whole waves of
+// blocks: the late blocks only start after early ones finish their full tile
+// loop, wasting up to ~50% of the kernel (observed on the output-head matvec).
+template <QuantType QT, typename K>
+inline int resident_grid_128(K kernel, size_t smem = 1024) {
+    static int g = [kernel, smem]() {
+        int dev = 0, sms = 0, per_sm = 0;
+        cudaGetDevice(&dev);
+        if (cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, dev) != cudaSuccess || sms <= 0)
+            return 128;  // conservative fallback: previous hardcoded value
+        if (cudaOccupancyMaxActiveBlocksPerMultiprocessor(&per_sm, kernel, 128, smem) != cudaSuccess || per_sm < 1)
+            per_sm = 12;
+        return sms * per_sm;
+    }();
+    return g;
+}
+
 template <QuantType QT>
 inline void dispatch_mmvq_v5(
     const uint8_t* Wb, const block_q8_1* x_q8, float* y,
@@ -1231,14 +1250,16 @@ inline void dispatch_mmvq_v5(
     if (n_blocks == 1) {
         constexpr int RPB = 128 / V5Info<QT>::TPB;
         int grid = (M + RPB - 1) / RPB;
-        if (grid > 128) grid = 128; // 16 blocks/SM on Orin -> 4x+ SMEM reuse!
+        const int cap = resident_grid_128<QT>(mmvq_v5_k256_kernel<QT>);
+        if (grid > cap) grid = cap; // never exceed residency -> no serialized waves
         mmvq_v5_k256_kernel<QT><<<grid, 128, 0, stream>>>(Wb, x_q8, y, M, rb, scale, accumulate);
         return;
     }
     const size_t smem = (size_t)n_blocks * 8 * sizeof(block_q8_1);
     if (M > 512) {
         int grid = (M + 7) / 8;
-        if (grid > 256) grid = 256; // persistent grid-stride eliminates 79MB redundant x_q8 SMEM loads!
+        const int cap = resident_grid_128<QT>(mmvq_v5_kernel<QT, 2>, smem);
+        if (grid > cap) grid = cap; // persistent grid-stride eliminates 79MB redundant x_q8 SMEM loads!
         mmvq_v5_kernel<QT, 2><<<grid, 128, smem, stream>>>(Wb, x_q8, y, M, n_blocks, rb, scale, accumulate);
     } else {
         const int grid = (M + 3) / 4;
@@ -1455,7 +1476,8 @@ inline void dispatch_mmvq_batch_v5(
     if (n_blocks == 1) {
         constexpr int RPB = 128 / V5Info<QT>::TPB;
         int grid = (M + RPB - 1) / RPB;
-        if (grid > 128) grid = 128;
+        const int cap = resident_grid_128<QT>(mmvq_batch_k256_kernel<QT>);
+        if (grid > cap) grid = cap;
         for (int t0 = 0; t0 < B; t0 += 8) {
             int bt = (B - t0 < 8) ? (B - t0) : 8;
             mmvq_batch_k256_kernel<QT><<<grid, 128, 0, stream>>>(
@@ -1466,7 +1488,8 @@ inline void dispatch_mmvq_batch_v5(
     }
     if (K <= 4096) {
         int grid = (M + 3) / 4;
-        if (grid > 256) grid = 256;
+        const int cap = resident_grid_128<QT>(mmvq_batch_v5_kernel<QT, 8>);
+        if (grid > cap) grid = cap;
         for (int t0 = 0; t0 < B; t0 += 8) {
             int bt = (B - t0 < 8) ? (B - t0) : 8;
             const size_t smem = (size_t)bt * x_stride_q8 * sizeof(block_q8_1);
@@ -1476,7 +1499,8 @@ inline void dispatch_mmvq_batch_v5(
         }
     } else { // K == 8192 -> BT_MAX = 4 fits in 40,960 B SMEM
         int grid = (M + 3) / 4;
-        if (grid > 256) grid = 256;
+        const int cap = resident_grid_128<QT>(mmvq_batch_v5_kernel<QT, 4>);
+        if (grid > cap) grid = cap;
         for (int t0 = 0; t0 < B; t0 += 4) {
             int bt = (B - t0 < 4) ? (B - t0) : 4;
             const size_t smem = (size_t)bt * x_stride_q8 * sizeof(block_q8_1);
@@ -1821,21 +1845,24 @@ void launch_mmvq_argmax(
     const size_t   rb       = qt_row_bytes(qtype, (size_t)K);
     const size_t   smem     = (size_t)n_blocks * 8 * sizeof(block_q8_1);
     const uint8_t* Wb       = (const uint8_t*)W;
-    constexpr int  GRID     = 128; // 16 blocks/SM on Jetson Orin, contiguous 3.2 MB slices!
 
     switch (qtype) {
-        case QT_Q6_K:
-            mmvq_v5_argmax_kernel<QT_Q6_K><<<GRID, 128, smem, stream>>>(Wb, x_q8, M, n_blocks, rb);
-            mmvq_v5_argmax_finish_kernel<<<1, 1, 0, stream>>>(GRID, out_token_dev);
-            return;
-        case QT_Q4_K:
-            mmvq_v5_argmax_kernel<QT_Q4_K><<<GRID, 128, smem, stream>>>(Wb, x_q8, M, n_blocks, rb);
-            mmvq_v5_argmax_finish_kernel<<<1, 1, 0, stream>>>(GRID, out_token_dev);
-            return;
-        case QT_Q8_0:
-            mmvq_v5_argmax_kernel<QT_Q8_0><<<GRID, 128, smem, stream>>>(Wb, x_q8, M, n_blocks, rb);
-            mmvq_v5_argmax_finish_kernel<<<1, 1, 0, stream>>>(GRID, out_token_dev);
-            return;
+        case QT_Q6_K: {
+            // Grid sized to actual residency (overcommit serializes whole waves).
+            const int grid = resident_grid_128<QT_Q6_K>(mmvq_v5_argmax_kernel<QT_Q6_K>, smem);
+            mmvq_v5_argmax_kernel<QT_Q6_K><<<grid, 128, smem, stream>>>(Wb, x_q8, M, n_blocks, rb);
+            mmvq_v5_argmax_finish_kernel<<<1, 1, 0, stream>>>(grid, out_token_dev);
+            return; }
+        case QT_Q4_K: {
+            const int grid = resident_grid_128<QT_Q4_K>(mmvq_v5_argmax_kernel<QT_Q4_K>, smem);
+            mmvq_v5_argmax_kernel<QT_Q4_K><<<grid, 128, smem, stream>>>(Wb, x_q8, M, n_blocks, rb);
+            mmvq_v5_argmax_finish_kernel<<<1, 1, 0, stream>>>(grid, out_token_dev);
+            return; }
+        case QT_Q8_0: {
+            const int grid = resident_grid_128<QT_Q8_0>(mmvq_v5_argmax_kernel<QT_Q8_0>, smem);
+            mmvq_v5_argmax_kernel<QT_Q8_0><<<grid, 128, smem, stream>>>(Wb, x_q8, M, n_blocks, rb);
+            mmvq_v5_argmax_finish_kernel<<<1, 1, 0, stream>>>(grid, out_token_dev);
+            return; }
         default:
             launch_mmvq(W, qtype, x_f32, x_q8, fallback_logits, M, K, 1.0f, false, stream);
             return;
