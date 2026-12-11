@@ -143,14 +143,13 @@ def main():
             "prompt_tokens": usage.get("prompt_tokens"),
             "completion_tokens": usage.get("completion_tokens"),
         }
-        if "orin" not in args.url:
-            if args.llama_log:
-                time.sleep(1)
-                tm = parse_llama_timings(args.llama_log, log_off)
-                if tm["prefill_ms"]:
-                    rec["prefill_tps"] = round(tm["prefill_tok"] / (tm["prefill_ms"] / 1000.0), 2)
-                if tm["gen_ms"]:
-                    rec["gen_tps"] = round(tm["gen_tok"] / (tm["gen_ms"] / 1000.0), 2)
+        if args.llama_log:
+            time.sleep(1)
+            tm = parse_llama_timings(args.llama_log, log_off)
+            if tm["prefill_ms"]:
+                rec["prefill_tps"] = round(tm["prefill_tok"] / (tm["prefill_ms"] / 1000.0), 2)
+            if tm["gen_ms"]:
+                rec["gen_tps"] = round(tm["gen_tok"] / (tm["gen_ms"] / 1000.0), 2)
         else:
             m = get_metrics(args.url)
             rec["ttft_ms"] = m.get("ttft_ms")
