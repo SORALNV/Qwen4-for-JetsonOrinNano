@@ -21,7 +21,7 @@
             "max": "xhigh"
           },
           "input": ["text"],
-          "contextWindow": 12288,
+          "contextWindow": 16384,
           "maxTokens": 4096,
           "cost": {
             "input": 0,
@@ -55,7 +55,7 @@
             "max": "xhigh"
           },
           "input": ["text"],
-          "contextWindow": 12288,
+          "contextWindow": 16384,
           "maxTokens": 4096,
           "cost": {
             "input": 0,

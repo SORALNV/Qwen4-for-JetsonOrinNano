@@ -6,7 +6,7 @@
 #    MODEL=q4_compact   (default; or q4km / expQ3 / expQ2)
 #    PORT=8082          (default)
 #    HOST=127.0.0.1     (default; use 0.0.0.0 to expose on LAN)
-#    CTX=12288          (default; lower = more GPU expert-cache slots = faster decode)
+#    CTX=16384          (default; lower = more GPU expert-cache slots = faster decode)
 #    EFFORT=low         (default: off | low | high)
 #    RESERVE_MB=850     (default OS + Pi Node.js reserve; lower = bigger expert cache but higher OOM risk)
 # =============================================================================
@@ -17,7 +17,7 @@ MODEL="${MODEL:-q4_compact}"
 MODEL_PATH="${MODEL_PATH:-$HOME/models/qwen4-orin/$MODEL}"
 PORT="${PORT:-8082}"
 HOST="${HOST:-127.0.0.1}"
-CTX="${CTX:-12288}"
+CTX="${CTX:-16384}"
 EFFORT="${EFFORT:-low}"
 RESERVE_MB="${RESERVE_MB:-850}"
 TEMP="${TEMP:-0.6}"

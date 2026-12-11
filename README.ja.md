@@ -1,4 +1,4 @@
-# qwen4-for-ORINNano（`orin-qwen4`）— 日本語README
+# Qwen4-for-JetsonOrinNano（`orin-qwen4`）— 日本語README
 
 [English](README.md) | 日本語
 
@@ -25,8 +25,8 @@
 
 長文文脈の前後比較（同一プロンプト・針検索/カウント/長文生成、詳細は
 [bench/niah/RESULTS.md](bench/niah/RESULTS.md)）: 検索精度は4k〜12k・全深度で劣化なし。
-唯一の能力低下はコンテキスト窓 16,384→12,288。数え上げの失敗は無劣化基準でも起こる
-モデル由来の特性。速度はprefill約1.5倍・decode約4〜5倍。
+この比較で独自エンジンは12,288トークンに設定していました。現在の既定値は16,384です。
+8k以上の数え上げ課題では両構成とも誤答しました。この比較での速度は入力処理が約1.5倍、生成が約4〜5倍です。
 
 すべての数値は1台のJetson Orin Nano Super 8GB（jetson_clocks固定）での実測で、
 実行ごとに数パーセントのばらつきがあります。
@@ -82,10 +82,10 @@ make            # orin-pack, orin-q2k-convert, orin-qwen4, orin-server
 ```bash
 # ワンショット生成
 ./orin-qwen4 -m ~/models/qwen4-orin/q4_compact -p "日本の技術について解説してください" \
-    -n 128 --ctx 12288 --reserve-mb 700 --profile
+    -n 128 --ctx 16384 --reserve-mb 700 --profile
 
 # OpenAI互換サーバー（コーディングエージェント用）
-bin/start-server.sh                      # デフォルト: q4_compact, ctx 12288, port 8082
+bin/start-server.sh                      # デフォルト: q4_compact, ctx 16384, port 8082
 MODEL=q4km CTX=8192 bin/start-server.sh   # 環境変数で上書き
 
 # 品質ゲート: 生テキストコーパスでパープレキシティ

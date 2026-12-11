@@ -44,9 +44,9 @@ Speed during the suite (prefill / decode as measured by the harness):
    engines at every tested length and depth, including 90% depth at 11.7k
    tokens. The engine rewrite and the q4_compact requantization cost nothing
    measurable on retrieval-precision tasks.
-2. **The only real capability cut is the window: 16,384 → 12,288.** llama.cpp
-   still retrieves 5 needles at 14.8k; orin-qwen4 cannot take that prompt.
-   Below 12k there is no observed difference.
+2. **The original runs used different window settings.** llama.cpp retrieved
+   5 needles at 14.8k. The original orin-qwen4 run used a 12,288-token limit.
+   The 16,384-token follow-up below reran the 15k case.
 3. **Counting failures are a base-model trait, not an optimization artifact.**
    The lossless q4km baseline fails the counting task *worse at 4k than the
    requantized engine* (6 vs the correct 9), and both drift at 8k+. Counting
@@ -65,3 +65,12 @@ noise on retrieval tests is low (greedy decoding), counting is single-shot.
 
 Raw data: `results_orin.jsonl`, `results_llama.jsonl` (gitignored; regenerate
 with `gen_tests.py` + `run_suite.py`).
+
+## Follow-up at 16,384 tokens
+
+The launcher and Pi configuration now default to 16,384 tokens. On the same
+Jetson, q4_compact with an 850 MiB reserve repeated the original
+`multi_15360` case at temperature 0 with thinking disabled. It recovered all
+five codes from a 15,201-token prompt and generated 39 tokens. With zero
+cached prompt tokens, prefill ran at 30.44 tok/s and generation at 9.58 tok/s.
+This is one run at the new setting, with 1,997 GPU expert cache slots.

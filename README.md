@@ -1,4 +1,4 @@
-# qwen4-for-ORINNano (`orin-qwen4`)
+# Qwen4-for-JetsonOrinNano (`orin-qwen4`)
 
 English | [日本語](README.ja.md)
 
@@ -79,10 +79,10 @@ packaging them with the same CLI as `orin-q2k-convert` is on the roadmap.
 ```bash
 # One-shot generation
 ./orin-qwen4 -m ~/models/qwen4-orin/q4_compact -p "日本の技術について解説してください" \
-    -n 128 --ctx 12288 --reserve-mb 700 --profile
+    -n 128 --ctx 16384 --reserve-mb 700 --profile
 
 # OpenAI-compatible server (used by coding agents)
-bin/start-server.sh                      # defaults: q4_compact, ctx 12288, port 8082
+bin/start-server.sh                      # defaults: q4_compact, ctx 16384, port 8082
 MODEL=q4km CTX=8192 bin/start-server.sh   # overrides via env
 
 # Quality gate: perplexity on a raw-text corpus
