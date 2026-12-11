@@ -5,12 +5,16 @@
 #   今回は「当時の実用上限」の再現として許容し、報告書に明記する)。
 set -euo pipefail
 
+# qwen4exp アーキテクチャ対応の llama.cpp フォークビルド
+LLAMA_DIR="/home/jetson/llama-qwen4/build/bin"
+export LD_LIBRARY_PATH="$LLAMA_DIR${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+
 if curl -fs http://127.0.0.1:8081/health >/dev/null 2>&1; then
   echo "[llama] already running"
   exit 0
 fi
 mkdir -p /home/jetson/niah
-exec /usr/local/bin/llama-server \
+exec "$LLAMA_DIR/llama-server" \
   -m /home/jetson/models/qwen4-35b-a3b/Qwen4-35B-A3B-Q4_K_M-00001-of-00003.gguf \
   -c 16384 \
   -ngl 99 \
@@ -21,4 +25,5 @@ exec /usr/local/bin/llama-server \
   --perf \
   -to 200000 \
   --host 127.0.0.1 --port 8081 --parallel 1 \
+  "$@" \
   > /home/jetson/niah/llama-server.log 2>&1
