@@ -8,6 +8,14 @@ The experiment uses one Orin Nano Super 8 GB in `MAXN_SUPER` with locked clocks,
 
 Set `LLAMA_BIN` to the upstream build's binary directory, `GGUF` to the first Q4_K_M shard, `PACK_DIR` to the Orin weights directory, and `CORPUS` to the UTF-8 WikiText-2 test file. The measured file is 1,256,449 bytes, contains literal `<unk>` tokens, and has SHA-256 `d790b833ef8cf03a90db7bf1271b7520b83c45ce07ba3c1a9699df81e239eca0`.
 
+The copy distributed with the PyTorch examples matches the measured file byte for byte. [WikiText-2 test file](https://github.com/pytorch/examples/blob/d5678bc8ac0cdd79dbd5e44d4130271018bcec4e/word_language_model/data/wikitext-2/test.txt)
+
+```sh
+CORPUS=wiki.test.tokens
+curl -fL https://raw.githubusercontent.com/pytorch/examples/d5678bc8ac0cdd79dbd5e44d4130271018bcec4e/word_language_model/data/wikitext-2/test.txt -o "$CORPUS"
+sha256sum "$CORPUS"
+```
+
 Use the server command for the configuration under test. Run the client commands below from a second terminal. The model needs the GGUF files to stay at their packed locations.
 
 ```sh

@@ -3,29 +3,68 @@
 English | [日本語](README.ja.md)
 
 A purpose-built CUDA inference engine that runs **Qwen4-35B-A3B** (hybrid MoE) on a
-**Jetson Orin Nano Super 8 GB** at practical coding-agent speed — where llama.cpp
-manages ~1.5 tok/s on the same device.
+**Jetson Orin Nano Super 8 GB** at practical coding-agent speed — with the full
+16,384-token context window, where stock llama.cpp decodes at 1.2–1.4 tok/s on
+the same device.
 
-| Setup (same device, same 8 GB unified memory) | Decode speed | Notes |
-|---|---:|---|
-| llama.cpp, Q4_K_M GGUF, experts on CPU/NVMe | ~1.5 tok/s | Unmodified weights |
-| **orin-qwen4, `q4km` tier** | ~11.2 tok/s | Lossless re-pack of Q4_K_M |
-| **orin-qwen4, `q4_compact` (default)** | ~16.0 tok/s | Dense layers requantized Q8→Q4/Q6 |
-| orin-qwen4, `expQ3` tier | ~19.6 tok/s | Experts requantized to 3-bit |
-| orin-qwen4, `expQ2` tier | ~26.5 tok/s | Experts requantized to 2-bit |
+## Speed and accuracy vs stock llama.cpp
 
-Quality cost of the default tier, measured with the built-in perplexity mode
-(wikitext-2 test, 4,096 tokens, identical engine):
+Same device, same Q4_K_M-derived weights, same 16,384-token window, exclusive
+use of the machine, thinking off, temperature 0. Full methodology:
+[bench/README.md](bench/README.md).
 
-| Tier | PPL | vs baseline |
-|---|---:|---:|
-| q4km (baseline) | 5.127 | — |
-| q4_compact | 5.207 | +1.5% |
-| expQ3 | 5.472 | +6.7% |
-| expQ2 | 6.043 | +17.9% |
+**Speed**
+
+| Configuration | Prefill | Decode | 3 × 6k-char summaries (median wall) |
+|---|---:|---:|---:|
+| Stock llama.cpp (official 1.1.1 CUDA build, experts on CPU via mmap, KV q8_0) | 12.1–17.7 tok/s | 1.20–1.42 tok/s | 191.0 s |
+| **orin-qwen4, `q4km` tier** (lossless re-pack) | 36.1–38.6 tok/s | 5.96–8.03 tok/s | 57.1 s |
+| **orin-qwen4, `q4_compact` (default)** | 40.8–43.1 tok/s | 4.5–10.5 tok/s (deterministic fixed-token protocol: 8.78) | 56.5 s |
+
+That is ~2.4x faster prefill, ~5–7x faster decode and 3.4x lower wall time than
+stock llama.cpp. Decode varies with the expert-cache hit pattern at the 16K
+window (1,800 slots); the fixed-token protocol (1,024 steps, identical token
+stream) measures 8.78 tok/s on this build vs 8.15 on the previous one.
+Identical-prompt retries return byte-identical answers with warm TTFT near
+zero (prefix cache with exact token replay).
+
+**Accuracy** — scored on the exact token stream llama.cpp reads from wikitext-2
+(2,040 next-token predictions, up to 511 tokens of context each):
+
+| Configuration | PPL | Top-1 next token | Greedy agreement with llama.cpp |
+|---|---:|---:|---:|
+| Stock llama.cpp (reference) | 7.026 | 57.6% | — |
+| orin-qwen4 `q4km` | 6.98–7.11 | 57.6–58.2% | 93.7% |
+| orin-qwen4 `q4_compact` | 7.254 | 57.6% | 86.9% |
+
+The lossless tier matches llama.cpp within measurement noise (identical top-1
+counts, 93.7% of greedy choices identical); the default `q4_compact` tier pays
+~2% PPL for its speed. Further quality gates:
+
+- **Tokenizer parity**: 626,296 token IDs across 24 streams (corpus, Japanese,
+  emoji, code, whitespace runs) are bit-identical to the upstream GGUF
+  vocabulary (`make check-tokenizer`).
+- **Long-context retrieval**: 5/5 needles found at 15,201 tokens
+  (`q4_compact`) and 14,813 tokens (`q4km`) on the 16K window; llama.cpp and
+  orin-qwen4 both score 100% at every length and depth up to 12k
+  ([bench/niah/RESULTS.md](bench/niah/RESULTS.md)).
+- **Short-answer suite** (12 literal-match prompts): stock llama.cpp 4/12,
+  orin `q4km` 5/12, orin `q4_compact` 6/12 — within run-to-run noise; the
+  strict scorer fails Markdown-wrapped values, so both engines score ~5–7
+  higher when formatting is ignored.
 
 All numbers are from a single Jetson Orin Nano Super 8 GB (jetson_clocks locked);
 expect run-to-run noise of a few percent.
+
+**Speed/quality ladder** (raw CLI bench, 12,288-token window, smaller reserve —
+decode climbs as the window shrinks):
+
+| Tier | Decode | PPL (CLI `--ppl` protocol, 4,096 tokens) | vs baseline |
+|---|---:|---:|---:|
+| `q4km` | 11.2 tok/s | 5.127 | — |
+| `q4_compact` | 16.0 tok/s | 5.207 | +1.5% |
+| `expQ3` | 19.6 tok/s | 5.472 | +6.7% |
+| `expQ2` | 26.5 tok/s | 6.043 | +17.9% |
 
 ## How it reaches that speed
 
@@ -34,7 +73,8 @@ expect run-to-run noise of a few percent.
   are promoted into a GPU cache sized from the memory actually left over.
 - **CUDA graphs** for the per-token decode step, with graph capture-safe batching.
 - **Fused/custom kernels** for the compact quant formats, RMSNorm/SiLU/gated
-  ops, head argmax and sampling — no cuBLAS dependency for decode.
+  ops, head argmax and sampling — no cuBLAS dependency for decode, and a fused
+  batch-prefill path that sustains ~43 tok/s on 16K prompts.
 - **Prefix caching with exact token replay** on the OpenAI-compatible server:
   repeated coding-agent requests only prefill the new suffix.
 - **Per-request metrics** (`GET /metrics`: TTFT, prefill/gen tok/s, cache hit).

@@ -62,4 +62,9 @@ five codes from a 15,201-token prompt and generated 39 tokens. With zero
 cached prompt tokens, prefill ran at 30.44 tok/s and generation at 9.58 tok/s.
 This is one run at the new setting, with 1,997 GPU expert cache slots.
 
+The final measurement drive reran the same fixture after the prefill kernel
+rework with 1,800 expert slots: all five codes recovered again, prefill
+39.43 tok/s, generation 8.94 tok/s. The `q4km` tier passed the same fixture
+at 14,813 tokens with prefill 35.19 tok/s and generation 7.55 tok/s.
+
 The [current benchmark](../README.md) compares both engines with 16,384-token serving windows and a common token-level quality reference.
