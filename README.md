@@ -1,5 +1,7 @@
 # qwen4-for-ORINNano (`orin-qwen4`)
 
+English | [日本語](README.ja.md)
+
 A purpose-built CUDA inference engine that runs **Qwen4-35B-A3B** (hybrid MoE) on a
 **Jetson Orin Nano Super 8 GB** at practical coding-agent speed — where llama.cpp
 manages ~1.5 tok/s on the same device.
