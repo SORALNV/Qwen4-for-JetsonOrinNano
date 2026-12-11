@@ -1,0 +1,17 @@
+{
+  "defaultProvider": "orin",
+  "defaultModel": "qwen4-35b-q4",
+  "defaultThinkingLevel": "low",
+  "compaction": {
+    "enabled": true,
+    "reserveTokens": 3072,
+    "keepRecentTokens": 6144
+  },
+  "defaultTools": [
+    "read",
+    "bash"
+  ],
+  "packages": [
+    "npm:pi-context-tools"
+  ]
+}

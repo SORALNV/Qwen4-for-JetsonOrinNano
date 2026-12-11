@@ -1,0 +1,21 @@
+# build artifacts
+*.o
+orin-pack
+orin-qwen4
+orin-server
+orin-q2k-convert
+
+# runtime artifacts
+*.log
+*.pid
+__pycache__/
+.DS_Store
+
+# local agent installs / caches (not part of the engine)
+.pi/
+pi-tools/
+.npm-cache/
+
+# generated eval data
+bench/niah/tests.jsonl
+bench/niah/results_*.jsonl
