@@ -60,6 +60,23 @@
 | `expQ3` | 19.6 tok/s | 5.472 | +6.7% |
 | `expQ2` | 26.5 tok/s | 6.043 | +17.9% |
 
+**ヘッド再量子化ティア（`q4_compact_h4`）** — `q4_compact` と同じ重みで、出力ヘッドの
+417MB Q6_KだけをQ4_K（286MB、生成ステップごとに全量読む）へ再量子化したもの。
+専門家パックは共有したまま、既存ファイルからその場で生成します:
+
+```bash
+make orin-rehead
+./orin-rehead ~/models/qwen4-orin/q4_compact.orin_dense ~/models/qwen4-orin/q4_compact_h4
+ln -s q4_compact.orin_exp ~/models/qwen4-orin/q4_compact_h4.orin_exp
+```
+
+16,384トークン窓での実測: ヘッドargmaxカーネルが 6.58 -> 4.00 ms/step、貪欲デコードの
+交互比較中央値は約13.0 -> 約13.9 tok/s（h4が6ラウンド全勝）。スコア基準PPLは
+`q4_compact` の7.227に対し7.280（+0.7%）、llama.cppとの貪欲一致 1759/1765、
+top-1一致 1173/1176、15k多針検索は14,813トークンのプロンプトで5/5正解。
+再量子化はggmlの `quantize_row_q4_K_ref` の完全な移植で、検証512ブロック中512ブロックが
+バイト一致しています（`test_q4k.cpp`）。
+
 ## なぜ速いか
 
 - **NVMe専門家ストリーミング + GPU常駐LRU専門家キャッシュ。** 10,240個のMoE専門家テンソルは

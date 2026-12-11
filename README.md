@@ -66,6 +66,24 @@ decode climbs as the window shrinks):
 | `expQ3` | 19.6 tok/s | 5.472 | +6.7% |
 | `expQ2` | 26.5 tok/s | 6.043 | +17.9% |
 
+**Head-requant tier (`q4_compact_h4`)** — identical to `q4_compact` except the
+417 MB Q6_K output head is requantized to Q4_K (286 MB, read every decode
+step). Produced in place, keeping the expert pack shared:
+
+```bash
+make orin-rehead
+./orin-rehead ~/models/qwen4-orin/q4_compact.orin_dense ~/models/qwen4-orin/q4_compact_h4
+ln -s q4_compact.orin_exp ~/models/qwen4-orin/q4_compact_h4.orin_exp
+```
+
+Measured at the 16,384-token window: head argmax kernel 6.58 -> 4.00 ms/step,
+interleaved greedy decode median ~13.0 -> ~13.9 tok/s (h4 won all 6 rounds);
+score-reference PPL 7.280 vs 7.227 for `q4_compact` (+0.7%), greedy agreement
+with llama.cpp 1759/1765, top-1 1173/1176, and the 15k multi-needle retrieval
+still finds 5/5 needles at 14,813 prompt tokens. The requantizer is an exact
+port of ggml's `quantize_row_q4_K_ref` — byte-identical output on 512/512
+verified blocks (`test_q4k.cpp`).
+
 ## How it reaches that speed
 
 - **NVMe expert streaming + GPU-resident LRU expert cache.** The 10,240 MoE expert
