@@ -7,13 +7,16 @@ ENGINE_LIBS := -lpthread -lpcre2-8
 LLAMA_SRC ?= ../llama.cpp
 LLAMA_LIBDIR ?= $(LLAMA_SRC)/build/bin
 
-all: orin-pack orin-q2k-convert orin-qwen4 orin-server
+all: orin-pack orin-q2k-convert orin-rehead orin-qwen4 orin-server
 
 orin-pack: orin_packer.cpp orin_types.hpp
 	$(CXX) $(CXXFLAGS) orin_packer.cpp -o orin-pack
 
 orin-q2k-convert: orin_q2k_convert.cpp orin_types.hpp
 	$(CXX) $(CXXFLAGS) -ffast-math orin_q2k_convert.cpp -o orin-q2k-convert
+
+orin-rehead: orin_rehead.cpp orin_types.hpp orin_q6toq4.hpp
+	$(CXX) $(CXXFLAGS) orin_rehead.cpp -o orin-rehead
 
 kernels_quant.o: kernels_quant.cu kernels_quant.cuh orin_types.hpp
 	$(NVCC) $(NVFLAGS) -c kernels_quant.cu -o kernels_quant.o
@@ -46,4 +49,4 @@ check-tokenizer: bench/check_tokenizer.cpp tokenizer.hpp orin_types.hpp
 	    -L"$(LLAMA_LIBDIR)" -Wl,-rpath,"$(abspath $(LLAMA_LIBDIR))" -lllama -lpcre2-8 -o $@
 
 clean:
-	rm -f *.o orin-pack orin-qwen4 orin-server orin-q2k-convert score-reference check-tokenizer
+	rm -f *.o orin-pack orin-qwen4 orin-server orin-q2k-convert orin-rehead score-reference check-tokenizer

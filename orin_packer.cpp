@@ -5,6 +5,7 @@
 //   <out_prefix>.orin_exp   : 40*256 experts, each 4KB-aligned, row-interleaved [gate|up] + [down]
 
 #include "orin_types.hpp"
+#include "orin_q6toq4.hpp"
 
 #include <cstdio>
 #include <cstdlib>
@@ -85,6 +86,8 @@ static uint16_t float_to_fp16(float f) {
     uint32_t h = sign | ((uint32_t)exp << 10) | (mant >> 13);
     return (uint16_t)(h + round_bit);
 }
+
+
 
 struct FileReader {
     FILE* f = nullptr;
@@ -293,16 +296,18 @@ static void write_exact(int fd, const void* buf, size_t n) {
 
 int main(int argc, char** argv) {
     if (argc < 3) {
-        fprintf(stderr, "Usage: %s <input.gguf> <out_prefix> [--no-exp] [--f32-router]\n", argv[0]);
+        fprintf(stderr, "Usage: %s <input.gguf> <out_prefix> [--no-exp] [--f32-router] [--head-q4k]\n", argv[0]);
         return 1;
     }
     std::string in_path = argv[1];
     std::string out_prefix = argv[2];
     bool pack_exp = true;
     bool fp16_router = true;
+    bool head_q4k = false;
     for (int i = 3; i < argc; ++i) {
         if (strcmp(argv[i], "--no-exp") == 0) pack_exp = false;
         if (strcmp(argv[i], "--f32-router") == 0) fp16_router = false;
+        if (strcmp(argv[i], "--head-q4k") == 0) head_q4k = true;
     }
 
     auto parts = discover_gguf_parts(in_path);
@@ -417,6 +422,33 @@ int main(int argc, char** argv) {
             ref.qtype  = QT_F16;
             ref.nbytes = n_elem * 2;
             write_exact(dfd, hbuf.data(), ref.nbytes);
+        } else if (head_q4k && name == "output.weight" && tl.qtype == QT_Q6_K) {
+            // Requantize the output head Q6_K -> Q4_K row by row (exact ggml refs).
+            const size_t rows = tl.n_dims >= 2 ? tl.ne[1] : 1;
+            const size_t cols = tl.ne[0];
+            const size_t k_blocks = cols / 256;   // Q6_K blocks per row
+            const size_t src_rb = 210 * k_blocks;
+            const size_t dst_rb = 144 * k_blocks;
+            std::vector<uint8_t> dst_buf(dst_rb);
+            float xf[8 * 256];
+            std::vector<float> xbig;
+            float* xrow = xf;
+            if (k_blocks > 8) { xbig.resize((size_t)k_blocks * 256); xrow = xbig.data(); }
+            printf("Requantizing output.weight Q6_K -> Q4_K (%zu rows x %zu cols)\n",
+                   rows, cols);
+            for (size_t r = 0; r < rows; ++r) {
+                const uint8_t* src_row = tmp_buf.data() + r * src_rb;
+                uint8_t* dst_row = dst_buf.data();
+                for (size_t b = 0; b < k_blocks; ++b) {
+                    q6k_dequant_block(src_row + 210 * b, xrow + 256 * b);
+                }
+                for (size_t b = 0; b < k_blocks; ++b) {
+                    q4k_quant_block(xrow + 256 * b, dst_row + 144 * b);
+                }
+                write_exact(dfd, dst_row, dst_rb);
+            }
+            ref.qtype  = QT_Q4_K;
+            ref.nbytes = rows * dst_rb;
         } else {
             ref.qtype  = tl.qtype;
             ref.nbytes = tl.nbytes;
