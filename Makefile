@@ -40,8 +40,13 @@ orin-server: server.o kernels_quant.o kernels_ops.o expert_cache.o
 	$(NVCC) $(NVFLAGS) server.o kernels_quant.o kernels_ops.o expert_cache.o -o orin-server $(ENGINE_LIBS)
 
 # Optional evaluator for llama-perplexity --save-all-logits references.
-score-reference: bench/score_reference.cu engine.cu kernels_quant.cuh kernels_ops.cuh expert_cache.hpp tokenizer.hpp orin_types.hpp kernels_quant.o kernels_ops.o expert_cache.o
+score-reference: bench/score_reference.cu bench/reference.hpp engine.cu kernels_quant.cuh kernels_ops.cuh expert_cache.hpp tokenizer.hpp orin_types.hpp kernels_quant.o kernels_ops.o expert_cache.o
 	$(NVCC) $(NVFLAGS) bench/score_reference.cu kernels_quant.o kernels_ops.o expert_cache.o -o $@ $(ENGINE_LIBS)
+
+# Client for the unmodified Qwen4-capable llama.cpp 1.1.1 libraries.
+llama-reference: bench/llama_reference.cpp bench/reference.hpp
+	$(CXX) $(CXXFLAGS) -I"$(LLAMA_SRC)/common" -I"$(LLAMA_SRC)/include" -I"$(LLAMA_SRC)/ggml/include" $< \
+	    -L"$(LLAMA_LIBDIR)" -Wl,-rpath,"$(abspath $(LLAMA_LIBDIR))" -lllama-common -lllama -lggml-cpu -lggml -lggml-base -o $@
 
 # Optional CPU-only tokenizer comparison against a local llama.cpp build.
 check-tokenizer: bench/check_tokenizer.cpp tokenizer.hpp orin_types.hpp
@@ -49,4 +54,4 @@ check-tokenizer: bench/check_tokenizer.cpp tokenizer.hpp orin_types.hpp
 	    -L"$(LLAMA_LIBDIR)" -Wl,-rpath,"$(abspath $(LLAMA_LIBDIR))" -lllama -lpcre2-8 -o $@
 
 clean:
-	rm -f *.o orin-pack orin-qwen4 orin-server orin-q2k-convert orin-rehead score-reference check-tokenizer
+	rm -f *.o orin-pack orin-qwen4 orin-server orin-q2k-convert orin-rehead score-reference llama-reference check-tokenizer

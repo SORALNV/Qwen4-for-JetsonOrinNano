@@ -157,6 +157,36 @@ PLAN = [
 ]
 
 
+# The original tests.jsonl was calibrated once, then adjusted by fix_tests.py.
+# Keep its exact seeds, paragraph counts and metadata independent of hash randomization.
+REFERENCE = {
+    # id: (target, paragraphs, seed)
+    "essay":          (    0,   0,   1312),
+    "multi_4096":     ( 3900,  80, 483833),
+    "count_4096":     ( 3900,  80, 297419),
+    "multi_8192":     ( 7900, 172, 985199),
+    "count_8192":     ( 7900, 159, 776379),
+    "single50_8192":  ( 7900, 158, 621348),
+    "single90_12288": (11700, 237, 63753),
+    "multi_12288":    (11700, 237, 980843),
+    "count_12288":    (11700, 234, 89409),
+    "single50_12288": (11700, 234, 754899),
+    "multi_15360":    (14900, 304, 543383),
+}
+
+
+def write_reference(path):
+    with open(path, "w", encoding="utf-8") as out:
+        for tid, (target, paragraphs, seed) in REFERENCE.items():
+            kind = tid.split("_")[0]
+            case = build_test(kind, target, paragraphs, seed)
+            # Preserve the legacy tag for byte-for-byte reproduction. Use --engine
+            # both in run_suite.py for the complete set on either 16K server.
+            engine = "llama" if tid == "multi_15360" else "both"
+            case.update(id=tid, engine=engine, max_tokens=MAX_TOKENS[kind])
+            print(json.dumps(case, ensure_ascii=False), file=out)
+
+
 def probe_tokens(url, test):
     body = {
         "messages": test["messages"],
@@ -180,7 +210,12 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--url", default="http://127.0.0.1:8082")
     ap.add_argument("--out", default="tests.jsonl")
+    ap.add_argument("--reference", action="store_true",
+                    help="Recreate the fixed 11-case Jetson suite offline, without calibration")
     args = ap.parse_args()
+    if args.reference:
+        write_reference(args.out)
+        return
 
     # 較正: multi_4096 を2つの段落数でプローブし、
     # (段落あたりトークン数 tp, 固定オーバーヘッド ov) を連立で解く。

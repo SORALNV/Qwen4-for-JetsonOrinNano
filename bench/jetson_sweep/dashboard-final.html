@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<style>
+  h2{margin:2px 0 4px;font-size:17px}
+  .sub{font-size:11.5px;color:var(--muted-foreground);margin:0 0 14px}
+  .panel{background:var(--card);border:1px solid var(--border);border-radius:var(--radius);padding:16px;margin-bottom:14px}
+  h3{margin:0 0 10px;font-size:13.5px}
+  .legend{display:flex;gap:13px;flex-wrap:wrap;margin-bottom:12px;font-size:11.5px;color:var(--muted-foreground)}
+  .legend i{display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:4px;vertical-align:-1px}
+  .row{display:flex;align-items:center;margin-bottom:9px}
+  .lbl{width:104px;font-size:12px;color:var(--muted-foreground);flex:none}
+  .bars{flex:1;display:flex;flex-direction:column;gap:3px}
+  .bwrap{position:relative;height:14px;background:color-mix(in srgb,var(--secondary) 55%,transparent);border-radius:4px}
+  .bar{height:14px;border-radius:4px;position:absolute;left:0;top:0}
+  .bar b{position:absolute;left:calc(100% + 6px);top:50%;transform:translateY(-50%);font-size:10.5px;font-weight:500;color:var(--foreground);white-space:nowrap}
+  .c1{background:var(--chart-1)}.c2{background:var(--chart-2)}.c3{background:var(--chart-3)}.c4{background:var(--chart-4)}.c5{background:var(--chart-5)}.c6{background:var(--chart-6)}
+  .c6o{background:color-mix(in srgb,var(--chart-6) 40%,transparent);border:1.5px solid var(--chart-6)}
+  .dash{background:transparent;border:1.5px dashed var(--muted-foreground)}
+  .dash b{color:var(--muted-foreground)}
+  table{border-collapse:collapse;font-size:11.5px;width:100%}
+  th,td{padding:4px 6px;border:1px solid var(--border);text-align:center}
+  th{color:var(--muted-foreground);font-weight:500}
+  td.e{text-align:left;color:var(--foreground);font-weight:500}
+  .pass{color:var(--success);font-weight:600}
+  .note{font-size:11px;color:var(--muted-foreground);margin-top:8px;line-height:1.5}
+</style>
+</head>
+<body>
+<h2>Q4ベンチ掃引 — 最終ダッシュボード</h2>
+<p class="sub">同一セッション（2026-12-12 16:02〜23:07）・16,384トークン窓・Q4_K_M系のみ・Jetson Orin Nano Super実機・掃引完了</p>
+
+<div class="panel">
+<h3>針検索スコア（同一プロンプト・貪欲デコード）— 全エンジン満点、劣化ゼロ</h3>
+<table>
+<tr><th></th><th>多針4k</th><th>多針8k</th><th>多針12k</th><th>単50% 8k</th><th>単50% 12k</th><th>単90% 12k</th><th>15k(5針)</th></tr>
+<tr><td class="e">素のllama.cpp（基準）</td><td class="pass">1.00</td><td class="pass">1.00</td><td class="pass">1.00</td><td class="pass">1.00</td><td class="pass">1.00</td><td class="pass">1.00</td><td class="pass">1.00</td></tr>
+<tr><td class="e">v1 7a4cebd（最適化前）</td><td class="pass">1.00</td><td class="pass">1.00</td><td class="pass">1.00</td><td class="pass">1.00</td><td class="pass">1.00</td><td class="pass">1.00</td><td class="pass">5/5</td></tr>
+<tr><td class="e">v2 79c4b6f（prefill+トークナイザ）</td><td class="pass">1.00</td><td class="pass">1.00</td><td class="pass">1.00</td><td class="pass">1.00</td><td class="pass">1.00</td><td class="pass">1.00</td><td class="pass">5/5</td></tr>
+<tr><td class="e">v3 e96880b（グリッド修正）</td><td class="pass">1.00</td><td class="pass">1.00</td><td class="pass">1.00</td><td class="pass">1.00</td><td class="pass">1.00</td><td class="pass">1.00</td><td class="pass">5/5</td></tr>
+<tr><td class="e">HEAD q4km（ロスレス）</td><td class="pass">1.00</td><td class="pass">1.00</td><td class="pass">1.00</td><td class="pass">1.00</td><td class="pass">1.00</td><td class="pass">1.00</td><td class="pass">5/5</td></tr>
+<tr><td class="e">HEAD q4_compact（既定）</td><td class="pass">1.00</td><td class="pass">1.00</td><td class="pass">1.00</td><td class="pass">1.00</td><td class="pass">1.00</td><td class="pass">1.00</td><td class="pass">5/5</td></tr>
+<tr><td class="e">HEAD q4_compact_h4（現行）</td><td class="pass">1.00</td><td class="pass">1.00</td><td class="pass">1.00</td><td class="pass">1.00</td><td class="pass">1.00</td><td class="pass">1.00</td><td class="pass">5/5</td></tr>
+</table>
+</div>
+
+<div class="panel">
+<h3>Prefill速度（tok/s、スイート実測）— v2以降 llama.cpp比 約1.8倍</h3>
+<div class="legend"><span><i class="c1"></i>llama.cpp</span><span><i class="c2"></i>v1</span><span><i class="c3"></i>v2</span><span><i class="c4"></i>v3</span><span><i class="c5"></i>q4km</span><span><i class="c6"></i>compact</span><span><i class="c6o" style="display:inline-block;width:9px;height:9px;border-radius:3px"></i>h4</span></div>
+<div class="row"><div class="lbl">多針 4k</div><div class="bars"><div class="bwrap"><div class="bar c1" style="width:42%"><b>21.0</b></div></div><div class="bwrap"><div class="bar c2" style="width:55%"><b>27.3</b></div></div><div class="bwrap"><div class="bar c3" style="width:87%"><b>43.6</b></div></div><div class="bwrap"><div class="bar c4" style="width:85%"><b>42.3</b></div></div><div class="bwrap"><div class="bar c5" style="width:78%"><b>38.8</b></div></div><div class="bwrap"><div class="bar c6" style="width:79%"><b>39.6</b></div></div><div class="bwrap"><div class="bar c6o" style="width:84%"><b>42.2</b></div></div></div></div>
+<div class="row"><div class="lbl">多針 8k</div><div class="bars"><div class="bwrap"><div class="bar c1" style="width:46%"><b>23.2</b></div></div><div class="bwrap"><div class="bar c2" style="width:63%"><b>31.4</b></div></div><div class="bwrap"><div class="bar c3" style="width:82%"><b>41.0</b></div></div><div class="bwrap"><div class="bar c4" style="width:80%"><b>39.8</b></div></div><div class="bwrap"><div class="bar c5" style="width:73%"><b>36.7</b></div></div><div class="bwrap"><div class="bar c6" style="width:79%"><b>39.5</b></div></div><div class="bwrap"><div class="bar c6o" style="width:75%"><b>37.4</b></div></div></div></div>
+<div class="row"><div class="lbl">単50% 8k</div><div class="bars"><div class="bwrap"><div class="bar c1" style="width:46%"><b>22.8</b></div></div><div class="bwrap"><div class="bar c2" style="width:64%"><b>31.9</b></div></div><div class="bwrap"><div class="bar c3" style="width:83%"><b>41.7</b></div></div><div class="bwrap"><div class="bar c4" style="width:77%"><b>38.4</b></div></div><div class="bwrap"><div class="bar c5" style="width:72%"><b>36.1</b></div></div><div class="bwrap"><div class="bar c6" style="width:81%"><b>40.5</b></div></div><div class="bwrap"><div class="bar c6o" style="width:81%"><b>40.4</b></div></div></div></div>
+<div class="row"><div class="lbl">多針 12k</div><div class="bars"><div class="bwrap"><div class="bar c1" style="width:43%"><b>21.7</b></div></div><div class="bwrap"><div class="bar c2" style="width:61%"><b>30.5</b></div></div><div class="bwrap"><div class="bar c3" style="width:65%"><b>32.6</b></div></div><div class="bwrap"><div class="bar c4" style="width:72%"><b>36.1</b></div></div><div class="bwrap"><div class="bar c5" style="width:66%"><b>32.8</b></div></div><div class="bwrap"><div class="bar c6" style="width:78%"><b>38.8</b></div></div><div class="bwrap"><div class="bar c6o" style="width:74%"><b>37.1</b></div></div></div></div>
+<div class="row"><div class="lbl">単90% 12k</div><div class="bars"><div class="bwrap"><div class="bar c1" style="width:41%"><b>20.5</b></div></div><div class="bwrap"><div class="bar c2" style="width:58%"><b>28.8</b></div></div><div class="bwrap"><div class="bar c3" style="width:69%"><b>34.3</b></div></div><div class="bwrap"><div class="bar c4" style="width:77%"><b>38.3</b></div></div><div class="bwrap"><div class="bar c5" style="width:72%"><b>35.8</b></div></div><div class="bwrap"><div class="bar c6" style="width:78%"><b>38.9</b></div></div><div class="bwrap"><div class="bar c6o" style="width:78%"><b>38.8</b></div></div></div></div>
+<div class="row"><div class="lbl">単50% 12k</div><div class="bars"><div class="bwrap"><div class="bar c1" style="width:45%"><b>22.3</b></div></div><div class="bwrap"><div class="bar c2" style="width:63%"><b>31.3</b></div></div><div class="bwrap"><div class="bar c3" style="width:80%"><b>39.9</b></div></div><div class="bwrap"><div class="bar c4" style="width:77%"><b>38.7</b></div></div><div class="bwrap"><div class="bar c5" style="width:64%"><b>32.2</b></div></div><div class="bwrap"><div class="bar c6" style="width:71%"><b>35.5</b></div></div><div class="bwrap"><div class="bar c6o" style="width:77%"><b>38.3</b></div></div></div></div>
+</div>
+
+<div class="panel">
+<h3>生成速度（tok/s、スイート実測）— llama.cpp比 約2〜8倍</h3>
+<div class="row"><div class="lbl">多針 4k</div><div class="bars"><div class="bwrap"><div class="bar c1" style="width:23%"><b>2.78</b></div></div><div class="bwrap"><div class="bar c2" style="width:86%"><b>10.28</b></div></div><div class="bwrap"><div class="bar c3" style="width:82%"><b>9.86</b></div></div><div class="bwrap"><div class="bar c4" style="width:84%"><b>10.08</b></div></div><div class="bwrap"><div class="bar c5" style="width:58%"><b>6.92</b></div></div><div class="bwrap"><div class="bar c6" style="width:84%"><b>10.03</b></div></div><div class="bwrap"><div class="bar c6o" style="width:89%"><b>10.70</b></div></div></div></div>
+<div class="row"><div class="lbl">多針 8k</div><div class="bars"><div class="bwrap"><div class="bar c1" style="width:24%"><b>2.86</b></div></div><div class="bwrap"><div class="bar c2" style="width:84%"><b>10.02</b></div></div><div class="bwrap"><div class="bar c3" style="width:82%"><b>9.82</b></div></div><div class="bwrap"><div class="bar c4" style="width:80%"><b>9.64</b></div></div><div class="bwrap"><div class="bar c5" style="width:59%"><b>7.10</b></div></div><div class="bwrap"><div class="bar c6" style="width:80%"><b>9.64</b></div></div><div class="bwrap"><div class="bar c6o" style="width:90%"><b>10.74</b></div></div></div></div>
+<div class="row"><div class="lbl">単50% 8k</div><div class="bars"><div class="bwrap"><div class="bar c1" style="width:21%"><b>2.48</b></div></div><div class="bwrap"><div class="bar c2" style="width:54%"><b>6.42</b></div></div><div class="bwrap"><div class="bar c3" style="width:48%"><b>5.80</b></div></div><div class="bwrap"><div class="bar c4" style="width:47%"><b>5.62</b></div></div><div class="bwrap"><div class="bar c5" style="width:41%"><b>4.96</b></div></div><div class="bwrap"><div class="bar c6" style="width:45%"><b>5.39</b></div></div><div class="bwrap"><div class="bar c6o" style="width:48%"><b>5.77</b></div></div></div></div>
+<div class="row"><div class="lbl">単90% 12k</div><div class="bars"><div class="bwrap"><div class="bar c1" style="width:19%"><b>2.32</b></div></div><div class="bwrap"><div class="bar c2" style="width:56%"><b>6.74</b></div></div><div class="bwrap"><div class="bar c3" style="width:56%"><b>6.67</b></div></div><div class="bwrap"><div class="bar c4" style="width:56%"><b>6.67</b></div></div><div class="bwrap"><div class="bar c5" style="width:48%"><b>5.76</b></div></div><div class="bwrap"><div class="bar c6" style="width:55%"><b>6.55</b></div></div><div class="bwrap"><div class="bar c6o" style="width:58%"><b>6.92</b></div></div></div></div>
+<div class="row"><div class="lbl">多針 12k</div><div class="bars"><div class="bwrap"><div class="bar c1" style="width:11%"><b>1.27</b></div></div><div class="bwrap"><div class="bar c2" style="width:71%"><b>8.48</b></div></div><div class="bwrap"><div class="bar c3" style="width:79%"><b>9.46</b></div></div><div class="bwrap"><div class="bar c4" style="width:81%"><b>9.73</b></div></div><div class="bwrap"><div class="bar c5" style="width:56%"><b>6.67</b></div></div><div class="bwrap"><div class="bar c6" style="width:83%"><b>9.97</b></div></div><div class="bwrap"><div class="bar c6o" style="width:88%"><b>10.60</b></div></div></div></div>
+<div class="row"><div class="lbl">単50% 12k</div><div class="bars"><div class="bwrap"><div class="bar c1" style="width:15%"><b>1.81</b></div></div><div class="bwrap"><div class="bar c2" style="width:56%"><b>6.74</b></div></div><div class="bwrap"><div class="bar c3" style="width:57%"><b>6.87</b></div></div><div class="bwrap"><div class="bar c4" style="width:58%"><b>6.92</b></div></div><div class="bwrap"><div class="bar c5" style="width:50%"><b>5.96</b></div></div><div class="bwrap"><div class="bar c6" style="width:28%"><b>3.37</b></div></div><div class="bwrap"><div class="bar c6o" style="width:60%"><b>7.16</b></div></div></div></div>
+</div>
+
+<div class="panel">
+<h3>PPL — score-reference（llama.cppトークン列・2,040位置、llama基準 7.026）</h3>
+<div class="row"><div class="lbl">llama.cpp</div><div class="bars"><div class="bwrap"><div class="bar c1" style="width:27%"><b>7.026</b></div></div></div></div>
+<div class="row"><div class="lbl">v2 79c4b6f</div><div class="bars"><div class="bwrap"><div class="bar c3" style="width:63%"><b>7.261（+3.3%）top1 1171 / agree 1763</b></div></div></div></div>
+<div class="row"><div class="lbl">v3 e96880b</div><div class="bars"><div class="bwrap"><div class="bar c4" style="width:63%"><b>7.261（+3.3%）top1 1181 / agree 1772</b></div></div></div></div>
+<div class="row"><div class="lbl">HEAD q4km</div><div class="bars"><div class="bwrap"><div class="bar dash" style="width:40%"><b>前回 6.98〜7.11（基準と同等）</b></div></div></div></div>
+<div class="row"><div class="lbl">HEAD q4_compact</div><div class="bars"><div class="bwrap"><div class="bar c6" style="width:53%"><b>7.195（+2.4%）top1 1166 / agree 1769（前回7.227）</b></div></div></div></div>
+<div class="row"><div class="lbl">HEAD q4_compact_h4</div><div class="bars"><div class="bwrap"><div class="bar c6o" style="width:80%"><b>7.369（+4.9%）top1 1162 / agree 1760（前回7.280）</b></div></div></div></div>
+<h3 style="margin-top:14px">CLI --ppl（4,096トークン）</h3>
+<div class="row"><div class="lbl">v1 7a4cebd</div><div class="bars"><div class="bwrap"><div class="bar c2" style="width:80%"><b>5.206 ※旧トークナイザ</b></div></div></div></div>
+<div class="row"><div class="lbl">v2 79c4b6f</div><div class="bars"><div class="bwrap"><div class="bar c3" style="width:89%"><b>5.815</b></div></div></div></div>
+<div class="row"><div class="lbl">v3 e96880b</div><div class="bars"><div class="bwrap"><div class="bar c4" style="width:89%"><b>5.812</b></div></div></div></div>
+<div class="row"><div class="lbl">HEAD q4km</div><div class="bars"><div class="bwrap"><div class="bar c5" style="width:88%"><b>5.720</b></div></div></div></div>
+<div class="row"><div class="lbl">HEAD q4_compact</div><div class="bars"><div class="bwrap"><div class="bar c6" style="width:90%"><b>5.820</b></div></div></div></div>
+<div class="row"><div class="lbl">HEAD q4_compact_h4</div><div class="bars"><div class="bwrap"><div class="bar c6o" style="width:90%"><b>5.835</b></div></div></div></div>
+<div class="note">score-reference PPLには実行間ばらつき（±0.03〜0.08）がある: compactは今回7.195/前回7.227、h4は今回7.369/前回7.280。compact対h4の差は交互同時測定で確定させる必要がある（GPT側が16,384窓両側の新プロトコルで補完予定）。※v1は旧トークナイザでv2+と直接比較不可。</div>
+</div>
+
+<div class="panel">
+<h3>固定96トークン貪欲デコード（CLI中央値, tok/s）と15k検索所要時間</h3>
+<div class="row"><div class="lbl">llama.cpp</div><div class="bars"><div class="bwrap"><div class="bar c1" style="width:23%"><b>3.42（601tok作文）</b></div></div><div class="bwrap"><div class="bar c1" style="width:94%"><b>15k所要 752.6 s</b></div></div></div></div>
+<div class="row"><div class="lbl">v1 7a4cebd</div><div class="bars"><div class="bwrap"><div class="bar c2" style="width:83%"><b>12.44</b></div></div><div class="bwrap"><div class="bar c2" style="width:62%"><b>496.7 s</b></div></div></div></div>
+<div class="row"><div class="lbl">v2 79c4b6f</div><div class="bars"><div class="bwrap"><div class="bar c3" style="width:84%"><b>12.66</b></div></div><div class="bwrap"><div class="bar c3" style="width:48%"><b>387.8 s</b></div></div></div></div>
+<div class="row"><div class="lbl">v3 e96880b</div><div class="bars"><div class="bwrap"><div class="bar c4" style="width:82%"><b>12.35</b></div></div><div class="bwrap"><div class="bar c4" style="width:54%"><b>433.7 s</b></div></div></div></div>
+<div class="row"><div class="lbl">HEAD q4km</div><div class="bars"><div class="bwrap"><div class="bar c5" style="width:62%"><b>9.29</b></div></div><div class="bwrap"><div class="bar c5" style="width:53%"><b>426.9 s</b></div></div></div></div>
+<div class="row"><div class="lbl">HEAD q4_compact</div><div class="bars"><div class="bwrap"><div class="bar c6" style="width:75%"><b>11.22（初回コールド3.34を除外）</b></div></div><div class="bwrap"><div class="bar c6" style="width:51%"><b>405.1 s</b></div></div></div></div>
+<div class="row"><div class="lbl">HEAD q4_compact_h4</div><div class="bars"><div class="bwrap"><div class="bar c6o" style="width:88%"><b>13.19</b></div></div><div class="bwrap"><div class="bar c6o" style="width:50%"><b>397.4 s</b></div></div></div></div>
+</div>
+
+<div class="panel">
+<div class="note"><b>結論</b>: 検索品質は全バージョン・全ティアで劣化ゼロ（llama.cpp基準も満点）。品質コストはPPLにのみ現れ、q4km≈基準 / compact +2.4〜2.9% / h4 +3.6〜4.9%（実行ばらつき込み）。速度はllama.cpp比でprefill約1.8倍・生成2〜8倍・15k所要約1/2未満。<br>カウント/作文列はthinking条件問題で除外（effort=offでGPT側が補完）。日常サーバーは q4_compact_h4・ctx 16384 に復旧済み（23:07、/health OK）。</div>
+</div>
+</body>
+</html>

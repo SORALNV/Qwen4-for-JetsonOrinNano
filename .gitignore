@@ -4,7 +4,9 @@ orin-pack
 orin-qwen4
 orin-server
 orin-q2k-convert
+orin-rehead
 score-reference
+llama-reference
 check-tokenizer
 
 # runtime artifacts

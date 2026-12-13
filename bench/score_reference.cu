@@ -1,85 +1,85 @@
 // Compare Orin with the qwen4exp llama-perplexity --save-all-logits reference.
 // The Qwen4 GGUF used for this benchmark has add_bos_token=false.
 #include "../engine.cu"
-#include <fstream>
-#include <stdexcept>
+#include <charconv>
+#include "reference.hpp"
 
 using namespace orin;
+using namespace reference;
+static_assert(Q4_N_VOCAB == vocab);
 
 // Feed fixed corpus tokens through the normal greedy decode path so different
 // generated answers cannot change the work or the requested weight precision.
-static void time_decode(OrinEngine& engine, const std::vector<int32_t>& ids, int window, int chunks) {
-    constexpr int warmup = 8, steps = 128;
-    int prefix = window / 2 + 1;
-    if (prefix + warmup + steps > window) throw std::runtime_error("Decode timing needs a longer window");
-    for (int chunk = 0; chunk < std::min(chunks, 4); ++chunk) {
-        const int32_t* tokens = ids.data() + size_t(chunk) * window;
+static void time_decode(OrinEngine& engine, const Input& ref) {
+    const int prefix = ref.decode_prefix();
+    for (int chunk = 0; chunk < std::min(ref.chunks, timing_windows); ++chunk) {
+        const int32_t* tokens = ref.ids.data() + size_t(chunk) * ref.window;
         engine.reset_state();
+        auto pp_start = std::chrono::steady_clock::now();
         engine.prefill_tokens(tokens, prefix, false, true);
+        double pp = std::chrono::duration<double>(std::chrono::steady_clock::now() - pp_start).count();
         for (int i = 0; i < warmup; ++i) engine.forward_token(tokens[prefix + i], true, true);
         engine.cache.reset_stats();
+        StepProfile profile{};
         auto start = std::chrono::steady_clock::now();
-        for (int i = 0; i < steps; ++i) engine.forward_token(tokens[prefix + warmup + i], true, true);
+        for (int i = 0; i < steps; ++i)
+            engine.forward_token(tokens[prefix + warmup + i], true, true, nullptr, &profile);
         double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
-        printf("window=%d steps=%d seconds=%.6f tps=%.4f misses_per_step=%.3f\n", chunk + 1, steps,
-               seconds, steps / seconds, double(engine.cache.stats().total_misses) / steps);
+        printf("window=%d steps=%d seconds=%.6f tps=%.4f prefill=%d prefill_seconds=%.6f "
+               "misses_per_step=%.3f router_ms=%.4f io_ms=%.4f head_ms=%.4f\n", chunk + 1, steps,
+               seconds, steps / seconds, prefix, pp, double(engine.cache.stats().total_misses) / steps,
+               profile.router_wait_ms / steps, profile.io_wait_ms / steps, profile.head_ms / steps);
         fflush(stdout);
     }
 }
 
 int main(int argc, char** argv) {
-    bool timing = argc == 4 && std::string(argv[3]) == "--time-decode";
-    if (argc != 3 && !timing) {
-        fprintf(stderr, "Usage: %s MODEL_PREFIX LLAMA_LOGITS_FILE [--time-decode]\n", argv[0]);
+    bool timing = false;
+    int slots = -1;
+    auto usage = [&] {
+        fprintf(stderr, "Usage: %s MODEL_PREFIX LLAMA_LOGITS_FILE [--time-decode] [--slots N]\n", argv[0]);
         return 1;
+    };
+    if (argc < 3) return usage();
+    for (int i = 3; i < argc; ++i) {
+        if (std::string(argv[i]) == "--time-decode") {
+            timing = true;
+        } else if (std::string(argv[i]) == "--slots" && i + 1 < argc) {
+            const char* arg = argv[++i];
+            const char* end = arg + strlen(arg);
+            auto result = std::from_chars(arg, end, slots);
+            if (result.ec != std::errc() || result.ptr != end || slots < 32 ||
+                slots > Q4_N_LAYERS * Q4_N_EXPERT) return usage();
+        } else {
+            return usage();
+        }
     }
+    if (slots < 0) slots = timing ? 1800 : 0;
     try {
-        std::ifstream ref(argv[2], std::ios::binary);
-        ref.exceptions(std::ios::failbit | std::ios::badbit);
-        char magic[8];
-        int32_t shape[3];
-        ref.read(magic, sizeof(magic));
-        ref.read(reinterpret_cast<char*>(shape), sizeof(shape));
-        const int window = shape[0], vocab = shape[1], chunks = shape[2];
-        constexpr int context = 16384;
-        if (memcmp(magic, "_logits_", 8) || window < 4 || window > context ||
-            vocab != Q4_N_VOCAB || chunks < 1) {
-            throw std::runtime_error("Incompatible Qwen4 reference header");
-        }
-
-        // Each packed reference row starts with two floats followed by one uint16 per token.
-        const int row_words = 4 + ((vocab + 1) / 2) * 2;
-        const int predictions = window - window / 2 - 1;
-        const int64_t per_chunk = int64_t(window) * sizeof(int32_t)
-                                + int64_t(predictions) * row_words * sizeof(uint16_t);
-        ref.seekg(0, std::ios::end);
-        if (ref.tellg() != 20 + per_chunk * chunks) {
-            throw std::runtime_error("Incomplete reference or unexpected row layout");
-        }
-        ref.seekg(20);
-        std::vector<int32_t> ids(size_t(chunks) * window);
-        ref.read(reinterpret_cast<char*>(ids.data()), ids.size() * sizeof(ids[0]));
-        for (int32_t id : ids) {
-            if (id < 0 || id >= vocab) throw std::runtime_error("Token outside model vocabulary");
-        }
+        Input ref(argv[2]);
+        const int window = ref.window;
         OrinEngine engine;
-        if (!engine.init(argv[1], context, timing ? 1800 : 0, 850)) return 1;
+        if (!engine.init(argv[1], context, slots, 850)) return 1;
+        if (slots && engine.cache.num_slots() != slots) {
+            engine.destroy();
+            throw std::runtime_error("Could not allocate the requested expert slots");
+        }
         if (timing) {
-            time_decode(engine, ids, window, chunks);
+            time_decode(engine, ref);
             engine.destroy();
             return 0;
         }
-        std::vector<uint16_t> row(row_words);
+        std::vector<uint16_t> row(Input::row_words);
         uint64_t unused_rng = 1;
         int64_t correct = 0, reference_correct = 0, agree = 0, scored = 0;
         double nll = 0;
-        for (int chunk = 0; chunk < chunks; ++chunk) {
+        for (int chunk = 0; chunk < ref.chunks; ++chunk) {
             engine.reset_state();
-            const int32_t* tokens = ids.data() + size_t(chunk) * window;
+            const int32_t* tokens = ref.ids.data() + size_t(chunk) * window;
             const int first = window / 2;
             engine.prefill_tokens(tokens, first + 1, true, false);
             for (int pos = first; pos < window - 1; ++pos) {
-                ref.read(reinterpret_cast<char*>(row.data()), row.size() * sizeof(row[0]));
+                ref.file.read(reinterpret_cast<char*>(row.data()), row.size() * sizeof(row[0]));
                 const auto begin = row.begin() + 4;
                 const int reference_top = std::max_element(begin, begin + vocab) - begin;
                 const int target = tokens[pos + 1];

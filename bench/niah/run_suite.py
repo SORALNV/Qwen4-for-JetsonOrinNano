@@ -24,6 +24,8 @@ def post_chat(url, messages, max_tokens, timeout):
         "messages": messages,
         "max_tokens": max_tokens,
         "temperature": 0,
+        "enable_thinking": False,
+        "chat_template_kwargs": {"enable_thinking": False},
         "stream": False,
     }
     req = urllib.request.Request(
@@ -107,7 +109,9 @@ def main():
     if args.append:
         try:
             for l in open(args.out):
-                done_ids.add(json.loads(l)["id"])
+                row = json.loads(l)
+                if "error" not in row:
+                    done_ids.add(row["id"])
         except FileNotFoundError:
             pass
         run = [t for t in run if t["id"] not in done_ids]

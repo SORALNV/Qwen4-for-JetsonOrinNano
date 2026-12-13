@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run the 16K chat, exact-prompt retry, or five-code retrieval benchmark."""
+"""Run the 16K chat, short-answer, exact-prompt retry, or five-code retrieval benchmark."""
 import argparse
 import json
 import re
@@ -52,11 +52,12 @@ def measure(url, engine, body):
     return answer, row
 
 
-def compare_chat(url, engine, corpus):
+def compare_chat(url, engine, corpus=None):
     jobs = [(group, prompt, expected, 32) for group, prompt, expected in CASES]
-    for start in (0, 6000, 12000):
-        passage = corpus[start:start + 6000]
-        jobs.append(("summary", "Give a detailed 300-word summary of the following passage.\n" + passage, None, 128))
+    if corpus is not None:
+        for start in (0, 6000, 12000):
+            passage = corpus[start:start + 6000]
+            jobs.append(("summary", "Give a detailed 300-word summary of the following passage.\n" + passage, None, 128))
     for i, (group, prompt, expected, limit) in enumerate(jobs, 1):
         instruction = "Answer with only the requested value." if expected is not None else "Write in English."
         # Distinct system prompts prevent reuse of Orin's system checkpoint across cases.
@@ -98,12 +99,14 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--url", required=True, help="Server root, without /v1")
     ap.add_argument("--engine", choices=("llama", "orin"), required=True)
-    ap.add_argument("--suite", choices=("chat", "retry", "retrieval"), default="chat")
+    ap.add_argument("--suite", choices=("chat", "short", "retry", "retrieval"), default="chat")
     ap.add_argument("--corpus", type=Path, help="WikiText-2 test text for chat/retry")
     ap.add_argument("--out", required=True, type=Path)
     args = ap.parse_args()
     if args.suite == "retrieval":
         rows = compare_retrieval(args.url, args.engine)
+    elif args.suite == "short":
+        rows = compare_chat(args.url, args.engine)
     else:
         if args.corpus is None:
             ap.error("chat and retry require --corpus")
