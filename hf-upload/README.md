@@ -12,7 +12,7 @@ language:
 - en
 ---
 
-# orin-qwen4 tiers — Qwen4-35B-A3B compact requants for Jetson Orin
+# Qwen4-Q4-for-JetsonOrinNano — compact requants of Qwen4-35B-A3B for the orin-qwen4 engine
 
 Qwen4-35B-A3B (Q4_K_M GGUF) を Jetson Orin Nano Super 8 GB 向けエンジン
 [orin-qwen4](https://github.com/sora/orin-qwen4) 用に再パック・再量子化した
