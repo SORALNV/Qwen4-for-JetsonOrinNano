@@ -33,17 +33,27 @@ ctx 16384, reserve-mb 850, HEAD engine (a117809). Numbers in ms/tok.
 | `--prefetch 2` | 141.3 / 129.4 | terrible |
 | `--prefetch 2 + INSERT=1` | 107.6 / 93.8 | worse |
 | eviction aging `ORIN_EVICT_AGE` 24/48/96 ticks (code tried, reverted) | 77-80 / 77-80 / 79-91 | no effect (misses are capacity misses, not policy misses) |
+| buffered reads `ORIN_NO_ODIRECT=1` (page cache; code tried, reverted) | 127 / 123 / 129 vs 76-78 | much worse (io_wait ~90 ms: no spare DRAM for a useful page cache; buffer copy + reclaim pressure) |
+
+NVMe measured directly (dd, O_DIRECT, 1 MB blocks): 1.0 GB/s single stream,
+~1.76 GB/s aggregated over 4-8 parallel readers. The engine's batched
+io_uring miss reads already saturate the device; speculative prefetch only
+adds traffic (1.1 GB/step of wrong guesses at k=8), and a page cache has no
+DRAM to live in while the 2,084 pinned slots occupy it.
 
 Confirms `server.cu` hardcoding `prefetch_k_ = 0` is correct: speculative
 prefetch adds NVMe traffic without reducing misses at a full 16K window.
 
 ## Conclusion
 
-At 16K context the engine is within ~10% of the hardware ceiling
-(NVMe-bound io_wait + mapped-DRAM dense streaming). Remaining code-level
-candidates are ≤2% (merging same-input mmvq pairs inside the GDN graphs).
-Meaningful further speedups at 16K require model changes (h4 head, smaller
-experts) or shorter effective context / more RAM / faster NVMe.
+At 16K context the engine is at the hardware wall: NVMe delivery caps
+expert-miss streaming (~1.0-1.8 GB/s measured), mapped dense streaming runs
+at 92% of LPDDR5 peak, and the cache slot DRAM budget is fixed by 8 GB RAM.
+Every quality-neutral alternative measured (prefetch, insert policies,
+eviction aging, page-cache reads) was neutral-to-worse; all were reverted.
+Remaining code-level candidates are ≤0.5% (merging same-input mmvq pairs).
+Meaningful further speedups at a full 16K window require hardware (RAM /
+NVMe), not engine code.
 
 Scripts: `spec_ab.sh`, `spec_ab2.sh`, `age_ab.sh`, `base_profile.sh` (this
 directory). Raw logs on jetson: `~/orin-bench/opt3/`.
