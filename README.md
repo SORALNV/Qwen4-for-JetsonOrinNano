@@ -56,6 +56,33 @@ counts, 93.7% of greedy choices identical); the default `q4_compact` tier pays
 All numbers are from a single Jetson Orin Nano Super 8 GB (jetson_clocks locked);
 expect run-to-run noise of a few percent.
 
+### Tier comparison across workloads (Dec 13, 2025)
+
+Same engine binary, same server settings (`EFFORT=off`, ctx 16,384, greedy,
+thinking disabled) for every tier. Quality vs the stock-llama.cpp 16K
+reference logits (`score-reference`, 2,040 positions on wikitext-2):
+
+| Tier | PPL (16K ref) | Greedy agree | Coding (10 tasks / 30 asserts) | Agent JSON calls (6) | Japanese: CN-char intrusion / empty outputs (8 prompts) |
+|---|---:|---:|---:|---:|---|
+| `q4km` | **7.067** | **94.1%** | 9 / 29 | 5 / 6 | 0 / 0 |
+| `q4_compact` | 7.232 | 87.0% | 9 / 29 | **6 / 6** | 0 / 0 |
+| `q4_compact_h4` | 7.292 | 85.2% | 9 / 29 | **6 / 6** | 0 / 0 |
+
+- **Coding**: generated Python is executed against assert suites — all three
+  tiers pass 9/10 tasks and 29/30 asserts (the same `flatten` task fails on
+  every tier).
+- **Agent**: JSON tool-call format compliance; `q4km` miscalls a tool once on
+  a Japanese no-tool prompt, the compact tiers score 6/6.
+- **Japanese**: 8 free-form prompts scored for kana ratio, simplified-Chinese
+  character intrusion and foreign-script tokens — no intrusion on any tier.
+- **Essay** (single greedy sample, unified `max_tokens=2048`, all finish
+  normally; scored by an external LLM judge, 5 criteria x 10):
+  `q4km` 8.0, `q4_compact` **8.2**, `q4_compact_h4` 6.0 — the judge penalized
+  `q4_compact_h4` for broken foreign-word intrusions ("コラベーション" etc.).
+  One greedy sample per tier; treat as indicative, not a mean score.
+- Count-style arithmetic-in-context tasks swing 0–1 per tier between runs —
+  treat single runs as noise (raw data in `bench/jetson_sweep/`).
+
 **Speed/quality ladder** (raw CLI bench, 12,288-token window, smaller reserve —
 decode climbs as the window shrinks):
 
