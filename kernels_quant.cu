@@ -32,6 +32,8 @@
 
 #include <cmath>
 #include <cstdint>
+#include <map>
+#include <utility>
 
 namespace orin {
 
@@ -1229,15 +1231,25 @@ __global__ void dequant_ple_kernel(
 // loop, wasting up to ~50% of the kernel (observed on the output-head matvec).
 template <QuantType QT, typename K>
 inline int resident_grid_128(K kernel, size_t smem = 1024) {
-    static int g = [kernel, smem]() {
-        int dev = 0, sms = 0, per_sm = 0;
-        cudaGetDevice(&dev);
-        if (cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, dev) != cudaSuccess || sms <= 0)
-            return 128;  // conservative fallback: previous hardcoded value
-        if (cudaOccupancyMaxActiveBlocksPerMultiprocessor(&per_sm, kernel, 128, smem) != cudaSuccess || per_sm < 1)
-            per_sm = 12;
-        return sms * per_sm;
-    }();
+    // Occupancy depends on the (kernel, dynamic shared memory) pair. Cache per
+    // pair: a single cached value per template instantiation would mix the
+    // 1,024 B default with 20-40 KiB prefill launches and overcommit the
+    // persistent grid, serializing whole waves of blocks.
+    static std::map<std::pair<const void*, size_t>, int> cache;
+    const auto key = std::make_pair(reinterpret_cast<const void*>(kernel), smem);
+    const auto it = cache.find(key);
+    if (it != cache.end()) return it->second;
+    int dev = 0, sms = 0, per_sm = 0;
+    int g;
+    cudaGetDevice(&dev);
+    if (cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, dev) != cudaSuccess || sms <= 0) {
+        g = 128;  // conservative fallback: previous hardcoded value
+    } else if (cudaOccupancyMaxActiveBlocksPerMultiprocessor(&per_sm, kernel, 128, smem) != cudaSuccess || per_sm < 1) {
+        g = 12 * sms;
+    } else {
+        g = sms * per_sm;
+    }
+    cache[key] = g;
     return g;
 }
 
@@ -1488,7 +1500,8 @@ inline void dispatch_mmvq_batch_v5(
     }
     if (K <= 4096) {
         int grid = (M + 3) / 4;
-        const int cap = resident_grid_128<QT>(mmvq_batch_v5_kernel<QT, 8>);
+        const size_t smem_max = (size_t)8 * x_stride_q8 * sizeof(block_q8_1);
+        const int cap = resident_grid_128<QT>(mmvq_batch_v5_kernel<QT, 8>, smem_max);
         if (grid > cap) grid = cap;
         for (int t0 = 0; t0 < B; t0 += 8) {
             int bt = (B - t0 < 8) ? (B - t0) : 8;
@@ -1499,7 +1512,8 @@ inline void dispatch_mmvq_batch_v5(
         }
     } else { // K == 8192 -> BT_MAX = 4 fits in 40,960 B SMEM
         int grid = (M + 3) / 4;
-        const int cap = resident_grid_128<QT>(mmvq_batch_v5_kernel<QT, 4>);
+        const size_t smem_max = (size_t)4 * x_stride_q8 * sizeof(block_q8_1);
+        const int cap = resident_grid_128<QT>(mmvq_batch_v5_kernel<QT, 4>, smem_max);
         if (grid > cap) grid = cap;
         for (int t0 = 0; t0 < B; t0 += 4) {
             int bt = (B - t0 < 4) ? (B - t0) : 4;
