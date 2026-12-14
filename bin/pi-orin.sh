@@ -36,6 +36,17 @@ if [ "$TRIVIAL" = "0" ] && ! curl -fs "http://127.0.0.1:${PORT}/health" >/dev/nu
   "$ROOT/bin/start-server.sh"
 fi
 
+# Keep the Pi model catalog's contextWindow in sync with the running server
+MODEL_CTX="$(curl -fs "http://127.0.0.1:${PORT}/health" 2>/dev/null | python3 -c 'import json,sys; print(json.load(sys.stdin)["ctx"])' 2>/dev/null || echo 16384)"
+python3 - "$MODEL_CTX" <<PYEOF
+import json, re, sys
+path = "$ROOT/.pi/agent/models.json"
+ctx = int(sys.argv[1])
+src = open(path).read()
+src = re.sub(r'"contextWindow":\s*\d+', f'"contextWindow": {ctx}', src)
+open(path, "w").write(src)
+PYEOF
+
 if [ "${MODEL:-q4_compact}" = "q4km" ]; then
   DEFAULT_MODEL="orin/qwen4-35b-q4km"
 else
