@@ -1670,10 +1670,25 @@ __global__ void __launch_bounds__(128) moe_exp_p1_batch_kernel(
     const block_q8_1* __restrict__ all_x_q8,
     const MoeTokenBatch tb,
     block_q8_1* __restrict__ h_q8,
-    size_t row_bytes)
+    size_t row_bytes,
+    int use_stage)
 {
     __shared__ block_q8_1 sx[8 * MOE_CHUNKS_IN]; // 20,480 B
     __shared__ float      sh[8][32];             // 1,024 B
+    extern __shared__ uint8_t w_stage[];         // 64 rows x row_bytes (optional)
+    const bool stage_w = use_stage != 0;
+    // Bulk-stage this block's 64 gate/up rows into shared memory once: turns the
+    // per-row mapped-memory latency stalls (the dominant cost at 16K windows)
+    // into one independent-parallel bulk load followed by smem-only compute.
+    const uint8_t* rows_base = stage_w ? w_stage
+                                       : (exp_base + (size_t)blockIdx.x * 64 * row_bytes);
+    if (stage_w) {
+        const uint8_t* src64 = exp_base + (size_t)blockIdx.x * 64 * row_bytes;
+        const size_t stage_bytes = 64 * row_bytes;
+        for (size_t i = threadIdx.x * 16; i + 16 <= stage_bytes; i += 128 * 16) {
+            *(uint4*)(w_stage + i) = *(const uint4*)(src64 + i);
+        }
+    }
     const int bt = tb.count;
     for (int b = 0; b < bt; ++b) {
         const int* src = (const int*)(all_x_q8 + (size_t)tb.tok_idx[b] * MOE_CHUNKS_IN);
@@ -1695,9 +1710,9 @@ __global__ void __launch_bounds__(128) moe_exp_p1_batch_kernel(
     const int t_in_b   = lane % TPB;
 
     for (int j = 0; j < 8; ++j) {
-        const int r = blk * 32 + warp * 8 + j;
-        const uint8_t* g_row = exp_base + (size_t)(2 * r + 0) * row_bytes;
-        const uint8_t* u_row = exp_base + (size_t)(2 * r + 1) * row_bytes;
+        const int lr = warp * 8 + j;                 // local r within this block
+        const uint8_t* g_row = rows_base + (size_t)(2 * lr + 0) * row_bytes;
+        const uint8_t* u_row = rows_base + (size_t)(2 * lr + 1) * row_bytes;
         float g[8], u[8];
 #pragma unroll
         for (int b = 0; b < 8; ++b) { g[b] = 0.0f; u[b] = 0.0f; }
@@ -1787,8 +1802,30 @@ inline void dispatch_moe_single_exp_batch(
     block_q8_1* scratch_h_q8, float* all_moe_out,
     size_t row_bytes, size_t down_bytes, cudaStream_t stream)
 {
-    moe_exp_p1_batch_kernel<QT><<<MOE_FF_ROWS / 32, 128, 0, stream>>>(
-        ep, all_x_q8, tb, scratch_h_q8, row_bytes);
+    // Stage the whole expert's gate+up weights into dynamic shared memory once
+    // (per block: 32 pairs x 2 rows x row_bytes). Falls back to global reads if
+    // the device cannot carve the SMEM (older arch / oversized rows).
+    static size_t smem_cap = 0;                  // 0 = unknown
+    if (smem_cap == 0) {
+        int dev = 0, max_dyn = 0;
+        cudaGetDevice(&dev);
+        cudaDeviceGetAttribute(&max_dyn, cudaDevAttrMaxSharedMemoryPerBlockOptin, dev);
+        if (cudaFuncSetAttribute(moe_exp_p1_batch_kernel<QT>,
+                                 cudaFuncAttributeMaxDynamicSharedMemorySize,
+                                 181504) != cudaSuccess) {
+            smem_cap = 49152;                    // default SMEM limit
+        } else {
+            smem_cap = (size_t)(max_dyn > 0 ? max_dyn : 49152);
+        }
+    }
+    const size_t stage_bytes = 64 * (size_t)row_bytes;
+    if (stage_bytes + 21504 <= smem_cap) {
+        moe_exp_p1_batch_kernel<QT><<<MOE_FF_ROWS / 32, 128, stage_bytes + 21504, stream>>>(
+            ep, all_x_q8, tb, scratch_h_q8, row_bytes, 1);
+    } else {
+        moe_exp_p1_batch_kernel<QT><<<MOE_FF_ROWS / 32, 128, 0, stream>>>(
+            ep, all_x_q8, tb, scratch_h_q8, row_bytes, 0);
+    }
 
     constexpr int TPR = (V5Info<QT>::TPB == 8) ? 16 : 32;
     constexpr int GPB = 128 / TPR;
