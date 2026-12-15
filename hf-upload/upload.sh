@@ -2,12 +2,12 @@
 # upload.sh — hf-upload/ の内容を Hugging Face Hub にアップロードする。
 # 使い方:
 #   export HF_TOKEN=hf_xxx          # 書き込み権限つきトークン
-#   export HF_REPO=sora/orin-qwen4-tiers   # アップロード先 (自分のアカウントに変更)
+#   export HF_REPO=SORALNV/Qwen4-Q4-for-JetsonOrinNano   # Hugging FaceモデルID
 #   bash upload.sh
 # 必要: huggingface_hub (python3 -m venv ~/.vibe/venvs/hf に導入済み)
 set -eu
 : "${HF_TOKEN:?HF_TOKEN を設定してください}"
-: "${HF_REPO:?HF_REPO を設定してください (例: ユーザー名/orin-qwen4-tiers)}"
+: "${HF_REPO:?HF_REPO を設定してください (例: SORALNV/Qwen4-Q4-for-JetsonOrinNano)}"
 PY="${PY:-$HOME/.vibe/venvs/hf/bin/python}"
 
 SRC_DIR="$(cd "$(dirname "$0")" && pwd)"

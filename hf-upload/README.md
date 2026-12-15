@@ -15,12 +15,12 @@ language:
 # Qwen4-Q4-for-JetsonOrinNano — compact requants of Qwen4-35B-A3B for the orin-qwen4 engine
 
 Qwen4-35B-A3B (Q4_K_M GGUF) を Jetson Orin Nano Super 8 GB 向けエンジン
-[orin-qwen4](https://github.com/sora/orin-qwen4) 用に再パック・再量子化した
+[orin-qwen4](https://github.com/SORALNV/Qwen4-for-JetsonOrinNano) 用に再パック・再量子化した
 dense 重み 2 種です。エキスパート重み (MoE) は公式 Q4_K_M GGUF から
 `orin-pack` で再生成でき、本リポジトリでは共有のため同梱していません。
 
 Compact requants of Qwen4-35B-A3B (from the official Q4_K_M GGUF) for the
-[orin-qwen4](https://github.com/sora/orin-qwen4) engine on Jetson Orin Nano
+[orin-qwen4](https://github.com/SORALNV/Qwen4-for-JetsonOrinNano) engine on Jetson Orin Nano
 Super 8 GB. Expert weights are regenerated from the official GGUF with
 `orin-pack` and are not included.
 
@@ -38,7 +38,7 @@ Both files use the `.orin_dense` wire format defined in `orin_types.hpp`
 
 ```bash
 # 1. エンジンをビルド / Build the engine
-git clone https://github.com/sora/orin-qwen4 && cd orin-qwen4
+git clone https://github.com/SORALNV/Qwen4-for-JetsonOrinNano && cd Qwen4-for-JetsonOrinNano
 make
 
 # 2. 公式 GGUF からエキスパート重みを再生成 / Regenerate expert weights

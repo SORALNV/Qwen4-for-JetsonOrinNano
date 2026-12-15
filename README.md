@@ -56,7 +56,7 @@ counts, 93.7% of greedy choices identical); the default `q4_compact` tier pays
 All numbers are from a single Jetson Orin Nano Super 8 GB (jetson_clocks locked);
 expect run-to-run noise of a few percent.
 
-### Tier comparison across workloads (Dec 13, 2025)
+### Tier comparison across workloads (Dec 13, 2026)
 
 Same engine binary, same server settings (`EFFORT=off`, ctx 16,384, greedy,
 thinking disabled) for every tier. Quality vs the stock-llama.cpp 16K
@@ -82,6 +82,10 @@ reference logits (`score-reference`, 2,040 positions on wikitext-2):
   One greedy sample per tier; treat as indicative, not a mean score.
 - Count-style arithmetic-in-context tasks swing 0–1 per tier between runs —
   treat single runs as noise (raw data in `bench/jetson_sweep/`).
+
+### Design choices and measured trade-offs
+
+At the full 16K window, profiling showed decode constrained by expert-cache misses on NVMe and dense-weight reads near the Orin Nano's memory-bandwidth limit. Speculative prefetch, alternate cache-insertion policies, eviction aging and buffered/page-cache reads were measured and reverted when they reduced throughput. For prefill, staging the MoE gate/up weights in shared memory raised the measured median from 45.9 to 47.7 tok/s (+3.9%) while keeping the per-row math and operation order. The matched PPL check was 7.239 against a 7.231–7.232 reference band. `score-reference` evaluates both engines on the same upstream GGUF token IDs, which avoids mixing tokenizer differences into the quality comparison. See the [optimization notes](bench/jetson_sweep/OPT-NOTES.md), [scorer](bench/score_reference.cu) and [prefill A/B record](https://github.com/SORALNV/Qwen4-for-JetsonOrinNano/commit/755e7c3).
 
 **Speed/quality ladder** (raw CLI bench, 12,288-token window, smaller reserve —
 decode climbs as the window shrinks):
